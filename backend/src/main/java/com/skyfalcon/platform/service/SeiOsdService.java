@@ -44,7 +44,12 @@ public class SeiOsdService {
     private static final long RANGE_WAIT_MS = 10_000L;
     private static final long LIVE_START_WAIT_MS = 20_000L;
     private static final long EMIT_INTERVAL_MS = 25L;
+    private static final long SIMULATION_INTERVAL_MS = 33L;
     private static final double EARTH_RADIUS_M = 6_371_393D;
+    // 模拟视场按主相机广角档位固定取值，仅用于绘制视锥，不代表实际相机参数。
+    private static final long SIM_FOV_HORIZONTAL_UM = 9_600L;
+    private static final long SIM_FOV_VERTICAL_UM = 7_200L;
+    private static final long SIM_FOCAL_LENGTH_UM = 6_700L;
 
     private final DeviceSdkService deviceSdkService;
     private final TelemetryWebSocketHandler broadcaster;
@@ -53,6 +58,7 @@ public class SeiOsdService {
     private volatile Session session;
     private volatile String lastError;
     private ScheduledExecutorService scheduler;
+    private ScheduledExecutorService simulation;
     private long osdSeq;
 
     public SeiOsdService(DeviceSdkService deviceSdkService, TelemetryWebSocketHandler broadcaster) {
@@ -103,13 +109,23 @@ public class SeiOsdService {
                     throw new IllegalStateException("直播模块不可用，请确认负载已就绪");
                 }
                 candidate.live = live;
-                startLive(candidate);
-                subscribeSei(candidate);
+                boolean liveChannelReady = startLive(candidate);
+                try {
+                    subscribeSei(candidate);
+                } catch (RuntimeException error) {
+                    if (liveChannelReady) {
+                        throw error;
+                    }
+                    log.warn("SEI 订阅不可用（{}），改由 OSD 生成模拟 SEI", describeThrowable(error));
+                }
+                if (!liveChannelReady) {
+                    startSimulation(candidate);
+                }
                 candidate.startedAt = System.currentTimeMillis();
                 startScheduler();
                 lastError = null;
-                log.info("SEI 会话已开启：drone={} dock={} payload={} video={}",
-                        sn, dockSn, liveInfo.getPayloadIndex(), liveInfo.getVideoId());
+                log.info("SEI 会话已开启：drone={} dock={} payload={} video={} simulated={}",
+                        sn, dockSn, liveInfo.getPayloadIndex(), liveInfo.getVideoId(), candidate.simulated);
                 broadcastStatus();
                 return status();
             } catch (RuntimeException error) {
@@ -138,7 +154,7 @@ public class SeiOsdService {
         Session current = session;
         if (current == null) {
             return new SeiStatusView(false, null, null, null, null, 0, 0, 0, 0, 0,
-                    broadcaster.clientCount(), lastError);
+                    broadcaster.clientCount(), lastError, false, null);
         }
         return new SeiStatusView(
                 true,
@@ -152,7 +168,9 @@ public class SeiOsdService {
                 round(current.arHz),
                 round(current.fovHz),
                 broadcaster.clientCount(),
-                lastError);
+                lastError,
+                current.simulated,
+                current.simulationReason);
     }
 
     /** 当前 OSD 快照，供页面首次加载立即填充。 */
@@ -208,6 +226,7 @@ public class SeiOsdService {
             }
             current.rangeListenId = -1;
         }
+        stopSimulation();
         stopScheduler();
     }
 
@@ -264,7 +283,11 @@ public class SeiOsdService {
         return selected;
     }
 
-    private void startLive(Session session) {
+    /**
+     * @return true 表示建立了真实 RTC 通道，SEI 回调可用；false 表示只拿到了拉流地址，
+     *         通道不可用，需要按 OSD 遥测生成模拟 SEI。
+     */
+    private boolean startLive(Session session) {
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<FlightHubError> errorRef = new AtomicReference<>();
         session.live.start(error -> {
@@ -285,13 +308,19 @@ public class SeiOsdService {
             // startWithURL()：它只取拉流地址、由 SDK 自行建立 WebRTC 播放（WHEP）。
             String primaryError = describe(error);
             if (tryStartWithUrl(session)) {
-                log.warn("LiveModule.start 失败（{}），已回退 startWithURL，url_type={} url={}",
-                        primaryError, session.whepUrlType, session.whepUrl);
-                return;
+                session.simulated = true;
+                session.simulationReason = "底座直播 url_type="
+                        + (session.whepUrlType == null ? "unknown" : session.whepUrlType)
+                        + " 被 SDK 解析为 provider_type=0，无法建立 RTC 通道，ArSeiInfo/FovSeiInfo 不会回调；"
+                        + "当前按 OSD 遥测派生相机姿态与位置，以 ~30Hz 生成模拟 SEI（演示用途）";
+                log.warn("LiveModule.start 失败（{}），已回退 startWithURL，url_type={}；SEI 将使用模拟数据",
+                        primaryError, session.whepUrlType);
+                return false;
             }
             throw new SeiException("开启直播失败：" + primaryError
                     + "（当前底座为 SRS/WHEP，SDK 内部直播通道不可用）");
         }
+        return true;
     }
 
     private boolean tryStartWithUrl(Session session) {
@@ -337,6 +366,13 @@ public class SeiOsdService {
             if (session != this.session) {
                 return;
             }
+            if (session.simulated) {
+                // 真实 AR 回调到达说明 RTC 通道其实可用，立刻停掉模拟，避免真假数据混流。
+                session.simulated = false;
+                session.simulationReason = null;
+                stopSimulation();
+                log.info("收到真实 ArSeiInfo，停止模拟 SEI：drone={}", session.droneSn);
+            }
             session.arFrames.incrementAndGet();
             session.latestAr = arMap(session, ar);
             emitSei(session);
@@ -360,33 +396,47 @@ public class SeiOsdService {
         }
         session.lastEmitAt = now;
 
+        boolean simulated = session.simulated;
         Map<String, Object> data = new LinkedHashMap<>(session.latestAr);
         data.putAll(session.latestFov);
+        data.put("simulated", simulated);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("type", "sei");
         payload.put("ts", now);
         payload.put("droneSn", session.droneSn);
         payload.put("dockSn", session.dockSn);
+        payload.put("simulated", simulated);
+        payload.put("source", simulated ? "osd-simulation" : "live");
         payload.put("data", data);
         broadcaster.broadcast(payload);
     }
 
     private Map<String, Object> arMap(Session session, ArSeiInfo ar) {
-        double altitudeM = ar.getAltitude() / 1000D;
-        double northM = ar.getCameraPosX() / 1000D;
-        double eastM = ar.getCameraPosY() / 1000D;
+        return positionMap(session, ar.getCameraYaw(), ar.getCameraPitch(), ar.getCameraRoll(),
+                ar.getCameraPosX(), ar.getCameraPosY(), ar.getCameraPosZ(),
+                ar.getLatitude(), ar.getLongitude(), ar.getGndOriginZ(), ar.getAltitude());
+    }
+
+    /** 真实 SEI 与模拟 SEI 共用同一套输出结构，前端无需区分数据来源。 */
+    private Map<String, Object> positionMap(Session session,
+            double cameraYaw, double cameraPitch, double cameraRoll,
+            int cameraPosX, int cameraPosY, int cameraPosZ,
+            int seiLatitude, int seiLongitude, int gndOriginZ, int altitude) {
+        double altitudeM = altitude / 1000D;
+        double northM = cameraPosX / 1000D;
+        double eastM = cameraPosY / 1000D;
 
         Map<String, Object> map = new LinkedHashMap<>();
-        map.put("cameraYaw", round(ar.getCameraYaw()));
-        map.put("cameraPitch", round(ar.getCameraPitch()));
-        map.put("cameraRoll", round(ar.getCameraRoll()));
-        map.put("cameraPosX", ar.getCameraPosX());
-        map.put("cameraPosY", ar.getCameraPosY());
-        map.put("cameraPosZ", ar.getCameraPosZ());
-        map.put("altitude", ar.getAltitude());
-        map.put("gndOriginZ", ar.getGndOriginZ());
-        map.put("seiLatitude", ar.getLatitude());
-        map.put("seiLongitude", ar.getLongitude());
+        map.put("cameraYaw", round(cameraYaw));
+        map.put("cameraPitch", round(cameraPitch));
+        map.put("cameraRoll", round(cameraRoll));
+        map.put("cameraPosX", cameraPosX);
+        map.put("cameraPosY", cameraPosY);
+        map.put("cameraPosZ", cameraPosZ);
+        map.put("altitude", altitude);
+        map.put("gndOriginZ", gndOriginZ);
+        map.put("seiLatitude", seiLatitude);
+        map.put("seiLongitude", seiLongitude);
         map.put("northOffsetM", round(northM));
         map.put("eastOffsetM", round(eastM));
 
@@ -412,9 +462,10 @@ public class SeiOsdService {
     }
 
     private Map<String, Object> fovMap(Session session, FovSeiInfo fov) {
-        long h = fov.getFovHorizontal();
-        long v = fov.getFovVertical();
-        long focal = fov.getCurActualFocalLength();
+        return fovMap(session, fov.getFovHorizontal(), fov.getFovVertical(), fov.getCurActualFocalLength());
+    }
+
+    private Map<String, Object> fovMap(Session session, long h, long v, long focal) {
         double hDeg = 0D;
         double vDeg = 0D;
         if (focal > 0 && h > 0) {
@@ -433,6 +484,109 @@ public class SeiOsdService {
         map.put("hFovDeg", round(hDeg));
         map.put("vFovDeg", round(vDeg));
         return map;
+    }
+
+    // ------------------------------------------------------------------
+    // 模拟 SEI（底座 RTC 通道不可用时的降级方案）
+    // ------------------------------------------------------------------
+
+    private void startSimulation(Session current) {
+        stopSimulation();
+        current.simulated = true;
+        simulation = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "sei-simulation");
+            thread.setDaemon(true);
+            return thread;
+        });
+        log.info("启动模拟 SEI：drone={} origin={}",
+                current.droneSn, isNonZero(current.dockLat, current.dockLng) ? "dock" : "aircraft");
+        simulation.scheduleAtFixedRate(() -> simulationTick(current),
+                0, SIMULATION_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private void stopSimulation() {
+        ScheduledExecutorService executor = simulation;
+        simulation = null;
+        if (executor != null) {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * 用最近一次 OSD 的经纬高与姿态（云台优先，缺失时回退到飞机姿态）拼出一帧与
+     * ArSeiInfo 同形状的数据。数据本身是真实遥测，但"帧级 SEI"这一形态是模拟的，
+     * 因此输出必须带 simulated 标记。
+     */
+    private void simulationTick(Session current) {
+        if (current != this.session || !current.simulated) {
+            return;
+        }
+        try {
+            refreshPositions(current);
+            DeviceSdkService.RawTelemetry raw = deviceSdkService.rawTelemetry(current.droneSn);
+            if (raw == null) {
+                return;
+            }
+            Double droneLat = raw.latitude() != null ? raw.latitude() : current.droneLat;
+            Double droneLng = raw.longitude() != null ? raw.longitude() : current.droneLng;
+            Double droneHeight = raw.height() != null ? raw.height() : current.droneHeight;
+            if (droneLat == null || droneLng == null) {
+                return;
+            }
+
+            boolean dockOrigin = isNonZero(current.dockLat, current.dockLng);
+            double northM = 0D;
+            double eastM = 0D;
+            if (dockOrigin) {
+                double latRad = Math.toRadians(current.dockLat);
+                northM = (droneLat - current.dockLat) * (Math.PI / 180D) * EARTH_RADIUS_M;
+                eastM = (droneLng - current.dockLng) * (Math.PI / 180D) * EARTH_RADIUS_M
+                        * Math.cos(latRad);
+            }
+            // DroneOsd 的 height 是相对起飞点高度（机场 OSD 的 height 则是机场海拔），
+            // 正好对应 SEI 的 altitude（相对 GND 原点），不要拿两者相减。
+            double altitudeM;
+            if (raw.height() != null) {
+                altitudeM = raw.height();
+            } else {
+                altitudeM = droneHeight == null ? 0D : droneHeight;
+            }
+
+            double yaw;
+            double pitch;
+            double roll;
+            DeviceSdkService.GimbalAttitude gimbal = raw.gimbal(
+                    current.liveInfo == null ? null : current.liveInfo.getPayloadIndex());
+            if (gimbal != null) {
+                yaw = gimbal.yaw();
+                pitch = gimbal.pitch();
+                roll = gimbal.roll();
+            } else {
+                yaw = raw.attitudeHead() == null ? 0D : raw.attitudeHead();
+                pitch = raw.attitudePitch() == null ? 0D : raw.attitudePitch();
+                roll = raw.attitudeRoll() == null ? 0D : raw.attitudeRoll();
+            }
+
+            int posX = (int) Math.round(northM * 1000D);
+            int posY = (int) Math.round(eastM * 1000D);
+            int altitudeMm = (int) Math.round(altitudeM * 1000D);
+            int gndOriginZ = current.dockHeight == null
+                    ? 0
+                    : (int) Math.round(current.dockHeight * 1000D);
+            // ArSeiInfo 的经纬度是 int 定点，这里按 1e7 缩放保持同量级（前端不使用该字段）。
+            int seiLat = (int) Math.round(droneLat * 1e7);
+            int seiLng = (int) Math.round(droneLng * 1e7);
+
+            current.latestAr = positionMap(current, yaw, pitch, roll,
+                    posX, posY, altitudeMm, seiLat, seiLng, gndOriginZ, altitudeMm);
+            current.latestFov = fovMap(current,
+                    SIM_FOV_HORIZONTAL_UM, SIM_FOV_VERTICAL_UM, SIM_FOCAL_LENGTH_UM);
+            current.arFrames.incrementAndGet();
+            current.fovFrames.incrementAndGet();
+            emitSei(current);
+        } catch (RuntimeException error) {
+            log.debug("生成模拟 SEI 失败：{}", error.getMessage());
+        }
     }
 
     // ------------------------------------------------------------------
@@ -482,6 +636,8 @@ public class SeiOsdService {
             stats.put("fovFrames", fov);
             stats.put("osdFieldChanges", osdChanges);
             stats.put("seiClients", broadcaster.clientCount());
+            stats.put("simulated", current.simulated);
+            stats.put("simulationReason", current.simulationReason);
             broadcaster.broadcast(stats);
 
             Map<String, Object> osd = new LinkedHashMap<>();
@@ -587,6 +743,8 @@ public class SeiOsdService {
         payload.put("videoId", view.videoId());
         payload.put("startedAt", view.startedAt());
         payload.put("error", view.error());
+        payload.put("simulated", view.simulated());
+        payload.put("simulationReason", view.simulationReason());
         broadcaster.broadcast(payload);
     }
 
@@ -652,6 +810,8 @@ public class SeiOsdService {
         private volatile double vFovDeg;
         private volatile Map<String, Object> latestAr = Map.of();
         private volatile Map<String, Object> latestFov = Map.of();
+        private volatile boolean simulated;
+        private volatile String simulationReason;
 
         private volatile Double dockLat;
         private volatile Double dockLng;
@@ -680,7 +840,9 @@ public class SeiOsdService {
             double arHz,
             double fovHz,
             int subscribers,
-            String error
+            String error,
+            boolean simulated,
+            String simulationReason
     ) {
     }
 

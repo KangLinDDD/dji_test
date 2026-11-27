@@ -56,6 +56,27 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
             </plugin>
+            <!-- FlightHub SDK 的 SWIG director 在 native 线程里用 FindClass 加载生成类，
+                 Spring Boot 可执行 jar 的嵌套类加载器不可见，会导致 JVM 直接崩溃
+                 （Swig::DirectorException / NoClassDefFoundError: .../generated/WaylineListItemResult）。
+                 因此运行时改用「target/classes + target/lib」的平铺 classpath。 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-dependency-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>copy-runtime-deps</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>copy-dependencies</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/lib</outputDirectory>
+                            <includeScope>runtime</includeScope>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
         </plugins>
     </build>
 </project>

@@ -120,9 +120,8 @@
       }
       .project-details .right-micro-app .maps-micro-app {
         display: flex;
-        flex: 0 1 auto;
-        height: 100%;
         flex: 1;
+        height: 100%;
       }
       .project-details .right-micro-app .map-app-placeholder {
         flex: 1;
@@ -135,17 +134,35 @@
         height: 100%;
         min-height: 0;
       }
-      #wayline-app-container,
+      /* Cesium 挂载节点需要撑满容器，否则地图画布算不出尺寸 */
+      .map-app-container > div {
+        width: 100%;
+        height: 100%;
+      }
+      /* 与官方 demo 一致：编辑器 UI 层绝对定位覆盖在地图之上，
+         pointer-events:none 让地图能接收拖拽/点击（否则无法在地图上点选起飞点），
+         编辑器控件自身会在 SDK 样式里恢复 pointer-events。 */
+      .project-details .right-micro-app #wayline-app-container {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
       #uranus-wayline-app {
+        width: 100%;
         height: 100%;
       }
 
-      /* 顶部悬浮条 */
+      /* 悬浮条放底部居中：SDK 顶栏（返回/保存/设置）固定在顶部，
+         悬浮条放顶部会挡住这些按钮 */
       #sf-bar {
         position: fixed;
-        top: 12px;
-        left: 14px;
-        z-index: 2147483000;
+        bottom: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 900;
         display: flex;
         align-items: center;
         gap: 12px;
@@ -155,6 +172,7 @@
         background: rgba(6, 11, 22, 0.9);
         box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
         backdrop-filter: blur(10px);
+        white-space: nowrap;
       }
       .sf-brand {
         display: flex;
@@ -458,13 +476,17 @@
               waylineId: waylineId,
               defaultPosition: { longitude: 113.9, latitude: 22.6, height: 500000 }
             })
-            setStatus('航线已加载，修改后点击保存')
+            setStatus('航线已加载：点击地图可修改起飞点，修改后点击保存')
           } else {
-            setStatus('编辑器已就绪，绘制完成后点击保存')
+            setStatus('编辑器已就绪：先在地图上点击设置起飞点，再添加航点')
             try {
               var result = await editor.create()
               notifySaved(result && result.waylineId)
             } catch (error) {
+              if (error && error.message === 'User cancelled') {
+                setStatus('已取消创建')
+                return
+              }
               console.error('[WaylineEditor] 创建流程异常', error)
               setStatus('创建流程中止：' + (error && error.message ? error.message : error), true)
             }

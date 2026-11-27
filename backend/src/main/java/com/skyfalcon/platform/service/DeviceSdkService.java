@@ -276,6 +276,15 @@ public class DeviceSdkService {
         return state.osdSnapshot();
     }
 
+    /**
+     * 最近一次 OSD 回调中的原始数值。供模拟 SEI 使用：模拟数据需要数值而不是展示字符串，
+     * 且不能把格式化后的坐标（6 位小数）再反解成浮点数。
+     */
+    public RawTelemetry rawTelemetry(String sn) {
+        DeviceState state = devices.get(sn);
+        return state == null ? null : state.rawTelemetry();
+    }
+
     public OsdChangePage osdChanges(String sn, long since, int limit) {
         DeviceState state = devices.get(sn);
         if (state == null) {
@@ -903,6 +912,7 @@ public class DeviceSdkService {
             }
             state.updateLocation(location.getLatitude(), location.getLongitude(),
                     location.getHeight(), clock.millis());
+            state.elevation = location.getElevation();
             recordOsd(state, "latitude", "纬度", fmtCoord(location.getLatitude()), "°", "drone-osd");
             recordOsd(state, "longitude", "经度", fmtCoord(location.getLongitude()), "°", "drone-osd");
             recordOsd(state, "height", "相对高度", fmt(location.getHeight()), "m", "drone-osd");
@@ -911,6 +921,9 @@ public class DeviceSdkService {
 
         state.subscribe(drone.getDroneOsdModule().listenAircraftAttitude((AircraftAttitude value) -> {
             if (value != null) {
+                state.attitudeHead = value.getAttitudeHead();
+                state.attitudePitch = value.getAttitudePitch();
+                state.attitudeRoll = value.getAttitudeRoll();
                 recordOsd(state, "attitudeHead", "航向角", fmt(value.getAttitudeHead()), "°", "drone-osd");
                 recordOsd(state, "attitudePitch", "俯仰角", fmt(value.getAttitudePitch()), "°", "drone-osd");
                 recordOsd(state, "attitudeRoll", "横滚角", fmt(value.getAttitudeRoll()), "°", "drone-osd");
@@ -961,6 +974,11 @@ public class DeviceSdkService {
             for (AircraftPayloadGimbalAttitude gimbal : value.getPayloadsGimbalAttitude()) {
                 if (gimbal == null) {
                     continue;
+                }
+                String payloadIndex = gimbal.getPayloadIndex();
+                if (payloadIndex != null && !payloadIndex.isBlank()) {
+                    state.gimbals.put(payloadIndex, new GimbalAttitude(
+                            gimbal.getGimbalPitch(), gimbal.getGimbalRoll(), gimbal.getGimbalYaw()));
                 }
                 String prefix = "gimbal." + gimbal.getPayloadIndex() + ".";
                 recordOsd(state, prefix + "pitch", "云台俯仰", fmt(gimbal.getGimbalPitch()), "°", "drone-osd");
@@ -1218,6 +1236,41 @@ public class DeviceSdkService {
     // 设备状态
     // ------------------------------------------------------------------
 
+    /** 单个云台的原始姿态角，单位：度。 */
+    public record GimbalAttitude(double pitch, double roll, double yaw) {
+    }
+
+    /** 最近一次 OSD 回调的原始遥测值；未知时为 null。 */
+    public record RawTelemetry(
+            Double latitude,
+            Double longitude,
+            Double height,
+            Double elevation,
+            Double attitudeHead,
+            Double attitudePitch,
+            Double attitudeRoll,
+            Map<String, GimbalAttitude> gimbals
+    ) {
+        /** 优先指定负载，其次主云台（99-*），最后任意一路。 */
+        public GimbalAttitude gimbal(String preferredPayload) {
+            if (gimbals == null || gimbals.isEmpty()) {
+                return null;
+            }
+            if (preferredPayload != null) {
+                GimbalAttitude preferred = gimbals.get(preferredPayload);
+                if (preferred != null) {
+                    return preferred;
+                }
+            }
+            for (Map.Entry<String, GimbalAttitude> entry : gimbals.entrySet()) {
+                if (entry.getKey() != null && entry.getKey().startsWith("99-")) {
+                    return entry.getValue();
+                }
+            }
+            return gimbals.values().iterator().next();
+        }
+    }
+
     private static final class DeviceState {
 
         private final String sn;
@@ -1240,6 +1293,11 @@ public class DeviceSdkService {
         private volatile Double longitude;
         private volatile Double height;
         private volatile Long locatedAt;
+        private volatile Double elevation;
+        private volatile Double attitudeHead;
+        private volatile Double attitudePitch;
+        private volatile Double attitudeRoll;
+        private final Map<String, GimbalAttitude> gimbals = new ConcurrentHashMap<>();
 
         private volatile DeviceDetailInfo cachedDetail;
         private volatile long detailFetchedAt;
@@ -1288,6 +1346,11 @@ public class DeviceSdkService {
             longitude = lng;
             height = h;
             locatedAt = at;
+        }
+
+        private RawTelemetry rawTelemetry() {
+            return new RawTelemetry(latitude, longitude, height, elevation,
+                    attitudeHead, attitudePitch, attitudeRoll, Map.copyOf(gimbals));
         }
 
         private String displayName() {

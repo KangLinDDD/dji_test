@@ -142,12 +142,15 @@ public class TaskService {
         CreateTaskReq req = new CreateTaskReq();
         req.setName(trimToNull(command.name()) == null ? defaultTaskName() : command.name().trim());
         req.setSn(sn);
-        req.setLandingDockSn(trimToNull(command.landingDockSn()) == null ? sn : command.landingDockSn().trim());
         req.setWaylineUuid(waylineUuid);
         req.setTaskType(taskType);
         req.setTimeZone(trimToNull(command.timeZone()) == null ? "Asia/Shanghai" : command.timeZone().trim());
-        req.setBeginAt(beginAt);
-        req.setEndAt(endAt);
+        // 网关要求 begin_at / end_at 为 Unix 秒级时间戳；传毫秒会被判为
+        // 「task begin or end time exceeds four digit year number」而创建失败。
+        req.setBeginAt(beginAt == null ? null : beginAt / 1000L);
+        req.setEndAt(endAt == null ? null : endAt / 1000L);
+        // 注意：不要设置 landingDockSn。机场任务（sn=机场 SN）携带非空
+        // landing_dock_sn 时网关直接返回 200101 param is invalid，留空即可。
         req.setRthAltitude(rthAltitude);
         req.setRthMode(command.rthMode() == null ? 0 : command.rthMode());
         req.setMinBatteryCapacity(minBattery);

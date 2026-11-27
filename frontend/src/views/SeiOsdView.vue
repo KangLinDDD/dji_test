@@ -7,12 +7,13 @@
         <p>
           开启直播链路后订阅 ArSeiInfo 与 FovSeiInfo，帧级姿态经 WebSocket 推送至浏览器；
           右侧 Cesium 绘制飞机、相机三轴、视锥与贴地四边形，并以 OSD 字段变更速率作为频率对照。
+          若底座直播未被 SDK 识别为 RTC 通道，后端会按 OSD 派生「模拟 SEI」，页面会以黄色标记明确提示。
         </p>
       </div>
       <div class="sei-header-tools">
-        <span class="link-badge" :class="{ warn: Boolean(error), on: active }">
+        <span class="link-badge" :class="{ warn: Boolean(error) || seiUnavailable || simulated, on: active && !seiUnavailable && !simulated }">
           <span class="link-dot" aria-hidden="true"></span>
-          {{ error ? 'LINK FAULT' : active ? 'SEI LIVE' : 'SEI STANDBY' }}
+          {{ error ? 'LINK FAULT' : active ? (simulated ? '模拟 SEI' : seiUnavailable ? 'SEI 不可用' : 'SEI LIVE') : 'SEI STANDBY' }}
         </span>
         <button class="ghost-btn" type="button" :disabled="loadingDevices" @click="reload">
           <span aria-hidden="true">↻</span>
@@ -89,14 +90,24 @@
         正在查询可用直播负载并启动 WebRTC 直播，最长约 30 秒，请保持页面开启。
       </p>
       <p v-else-if="active" class="sei-progress success" role="status">
-        链路已建立：{{ activeDrone }} · 开始于 {{ startedLabel }}。拉流完成后 SEI 与 OSD 将同步推送到下方地图。
+        链路已建立：{{ activeDrone }} · 开始于 {{ startedLabel }}。OSD 遥测持续推送到下方地图，SEI 帧状态见下方提示。
       </p>
       <p v-else class="sei-progress">
         未开启直播时无法订阅 SEI。选择一架在线飞机并开启链路，页面将自动订阅 AR / FOV 两路 SEI 并开始推送 OSD。
       </p>
-      <p v-if="active && status && status.arFrames === 0" class="sei-progress warn" role="status">
-        直播已建立，但尚未收到 ArSeiInfo / FovSeiInfo。当前底座返回
-        <code>{{ status.payloadIndex || '—' }}</code> 的 SRS/WHEP 地址，SDK 内部通道无法建立，SEI 帧不可用；
+      <p v-if="simulated" class="sei-progress warn" role="status">
+        <strong>当前为模拟 SEI（非真实链路）。</strong>
+        {{ status?.simulationReason || '底座直播类型不被当前 SDK 识别，无法建立 RTC 通道，收不到 ArSeiInfo / FovSeiInfo。' }}
+        页面中的相机三轴、视锥与位置由 OSD 遥测（经纬高 + 云台/飞机姿态）以 ~30Hz 派生，
+        仅用于演示，不代表真实 SEI 帧；OSD 数据本身来自设备上报。
+      </p>
+      <p v-else-if="seiUnavailable" class="sei-progress warn" role="status">
+        直播已建立，但底座返回的 <code>url_type=srs</code> 不被当前 SDK 识别：SDK 3.3.5 只把
+        <code>url_type=drtc</code>（provider 2）或 <code>url_type=agora</code> 且
+        <code>provider_url</code> 含 <code>whep</code>（provider 5）映射为可用通道，
+        <code>srs</code> 会解析成 <code>provider_type=0</code>，<code>AddChannel</code> 直接报
+        <code>channel is null</code>。失败发生在建立通道阶段，与媒体服务器上有没有视频流无关，
+        外部推流也无法绕过；需让底座返回 SDK 支持的直播类型（推荐 <code>drtc</code>）。
         OSD 遥测仍按 ~0.5Hz 推送，地图上的飞机与机场位置来自 OSD。
       </p>
     </section>
@@ -113,7 +124,7 @@
         ■ 停止 SEI
       </button>
       <div class="stage-tag">
-        <span>AR {{ `${arHint}` }}</span>
+        <span>AR {{ simulated ? '模拟 ~30Hz' : `${arHint}` }}</span>
         <span>FOV 帧级</span>
         <span>OSD ~0.5Hz</span>
       </div>
@@ -202,6 +213,15 @@ const dockName = computed(() => {
 })
 
 const active = computed(() => Boolean(status.value?.active))
+// 后端在 RTC 通道不可用时按 OSD 派生模拟 SEI，页面必须明确标注，避免与真实 SEI 混淆
+const simulated = computed(() => Boolean(active.value && status.value?.simulated))
+// 底座为 SRS(provider_type=0) 时直播能起，但 SDK 建立不了 RTC 通道，SEI 帧始终为 0
+const seiUnavailable = computed(() => {
+  if (!active.value || simulated.value || status.value?.arFrames !== 0) return false
+  const startedAt = Number(status.value?.startedAt || 0)
+  // 给直播建立和首帧 SEI 留 8 秒余量，避免刚开启就误报
+  return startedAt > 0 && Date.now() - startedAt > 8000
+})
 const canStart = computed(() => Boolean(selectedSn.value) && !active.value && !starting.value)
 const frameSrc = computed(
   () => `/sei-osd.html?droneSn=${encodeURIComponent(activeDrone.value || selectedSn.value)}`

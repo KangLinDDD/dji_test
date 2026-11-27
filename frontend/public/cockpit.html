@@ -5,6 +5,53 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>云隼驾驶舱</title>
     <script>
+      // 启动诊断：FH2 微应用是异步加载的，失败时控制台信息在 iframe 内不易查看。
+      // 这里把加载步骤、资源错误和 Promise 拒绝记录下来，供遮罩层展示与父页面读取。
+      window.__skyfalconCockpit = {
+        status: 'booting',
+        startedAt: Date.now(),
+        steps: [],
+        errors: []
+      }
+      window.sfLog = function (kind, message) {
+        var state = window.__skyfalconCockpit
+        var text = String(message == null ? '' : message)
+        var entry = { kind: kind, message: text, at: Date.now() }
+        if (kind === 'error' || kind === 'resource') state.errors.push(entry)
+        else state.steps.push(entry)
+        try {
+          if (kind === 'error' || kind === 'resource') console.error('[cockpit]', text)
+          else console.info('[cockpit]', text)
+        } catch (error) {
+          /* 控制台不可用时忽略 */
+        }
+      }
+      window.addEventListener(
+        'error',
+        function (event) {
+          var el = event && event.target
+          if (el && el !== window && el.tagName && (el.src || el.href)) {
+            window.sfLog('resource', el.tagName.toLowerCase() + ' 加载失败：' + (el.src || el.href))
+          } else if (event && event.message) {
+            window.sfLog(
+              'error',
+              '运行时错误：' +
+                event.message +
+                (event.filename ? ' @ ' + event.filename + ':' + (event.lineno || 0) : '')
+            )
+          }
+        },
+        true
+      )
+      window.addEventListener('unhandledrejection', function (event) {
+        var reason = event && event.reason
+        window.sfLog(
+          'error',
+          '未处理的 Promise 拒绝：' + ((reason && (reason.message || reason)) || reason)
+        )
+      })
+    </script>
+    <script>
       // FlightHub 2 前端底座：paas.js 会在 DOMContentLoaded 后加载 paas-core，
       // 因此必须作为静态脚本在文档解析阶段引入。
       document.write('<script src="http://39.97.68.141/paas.js" fh2><\/script>')
@@ -23,6 +70,23 @@
         --sf-danger: #ff5a5a;
         --sf-mono: "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       }
+      /* 与 FH2 官方示例保持一致：set-change-color 让驾驶舱使用宿主的深色主题变量 */
+      body.set-change-color {
+        --fh2-basic-bg-color: #0a1322;
+        --fh2-sub-bg-color: #0d1728;
+        --fh2-primary-color: #4aa8ff;
+        --fh2-primary-hover-color: #4aa8ff;
+        --fh2-primary-focus-color: #4aa8ff;
+        --fh2-primary-disabled-color: #1e3a5f;
+        --fh2-list-primary-active-color: rgba(74, 168, 255, 0.4);
+        --fh2-list-primary-hover-color: rgba(74, 168, 255, 0.28);
+        --fh2-sub-primary-color: #0a1322;
+        --fh2-sub-primary-hover-color: #121f36;
+        --fh2-model-content-bg-color: #0a1322;
+        --fh2-input-highlight-color: #060b16;
+        --fh2-input-border-color: #1e2c46;
+      }
+
       *,
       *::before,
       *::after {
@@ -135,8 +199,49 @@
         font-family: var(--sf-mono);
       }
       .sf-mask-sub {
+        max-width: 560px;
         font-size: 12px;
+        line-height: 1.7;
+        text-align: center;
         color: var(--sf-muted);
+      }
+      .sf-mask-log {
+        max-width: min(720px, calc(100vw - 48px));
+        max-height: 168px;
+        overflow: auto;
+        margin: 0;
+        padding: 10px 12px;
+        border: 1px solid rgba(255, 90, 90, 0.32);
+        border-radius: 8px;
+        background: rgba(255, 90, 90, 0.06);
+        color: #ffb4b4;
+        font-family: var(--sf-mono);
+        font-size: 11px;
+        line-height: 1.6;
+        white-space: pre-wrap;
+        word-break: break-all;
+        text-align: left;
+      }
+      .sf-mask-actions {
+        display: flex;
+        gap: 10px;
+      }
+      .sf-mask-actions[hidden],
+      .sf-mask-log[hidden] {
+        display: none !important;
+      }
+      .sf-mask-actions button {
+        padding: 7px 16px;
+        border: 1px solid rgba(74, 168, 255, 0.4);
+        border-radius: 8px;
+        background: rgba(74, 168, 255, 0.14);
+        color: var(--sf-text);
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .sf-mask-actions button:hover {
+        border-color: var(--sf-accent);
+        background: rgba(74, 168, 255, 0.24);
       }
 
       /* 自定义内容面板 */
@@ -316,7 +421,7 @@
       }
     </style>
   </head>
-  <body>
+  <body class="set-change-color">
     <div class="fh2-container">
       <div id="cockpit-header-container"></div>
       <div class="project-details router-cockpit">
@@ -351,8 +456,14 @@
 
     <div id="sf-mask">
       <div class="sf-spinner"></div>
-      <div class="sf-mask-text">COCKPIT LINKING</div>
+      <div class="sf-mask-text" id="sf-mask-title">COCKPIT LINKING</div>
       <div class="sf-mask-sub" id="sf-mask-sub">正在连接 FlightHub 驾驶舱…</div>
+      <div class="sf-mask-sub" id="sf-mask-elapsed"></div>
+      <pre class="sf-mask-log" id="sf-mask-log" hidden></pre>
+      <div class="sf-mask-actions" id="sf-mask-actions" hidden>
+        <button type="button" onclick="location.reload()">重新加载</button>
+        <button type="button" onclick="window.open(location.href, '_blank')">新窗口打开</button>
+      </div>
     </div>
 
     <script>
@@ -370,7 +481,6 @@
         var params = new URLSearchParams(location.search)
         var gatewaySn = params.get('gatewaySn') || ''
         var droneSn = params.get('droneSn') || ''
-        var started = false
         var osdTimer = null
         var osdCache = {}
 
@@ -383,20 +493,25 @@
           if (el) el.textContent = text
         }
 
+        function setMaskElapsed(text) {
+          var el = $('sf-mask-elapsed')
+          if (el) el.textContent = text
+        }
+
         function hideMask() {
           var el = $('sf-mask')
           if (el) el.classList.add('hidden')
         }
 
-        function failMessage(title, detail) {
-          var mask = $('sf-mask')
-          if (!mask) return
-          mask.innerHTML =
-            '<div class="sf-mask-text" style="color:#ff5a5a">' +
-            escapeHtml(title) +
-            '</div><div class="sf-mask-sub" style="max-width:520px;text-align:center;line-height:1.7">' +
-            escapeHtml(detail) +
-            '</div>'
+        function postToParent(payload) {
+          if (!window.parent || window.parent === window) return
+          payload = payload || {}
+          payload.source = 'skyfalcon-cockpit'
+          try {
+            window.parent.postMessage(payload, window.location.origin)
+          } catch (error) {
+            /* 父页面不可达时忽略 */
+          }
         }
 
         function escapeHtml(value) {
@@ -405,6 +520,50 @@
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;')
+        }
+
+        function diagnosticText() {
+          var state = window.__skyfalconCockpit || { steps: [], errors: [] }
+          var lines = []
+          if (state.errors.length) {
+            lines.push('错误（' + state.errors.length + '）：')
+            state.errors.slice(-6).forEach(function (item) {
+              lines.push('· [' + item.kind + '] ' + item.message)
+            })
+            lines.push('')
+          }
+          lines.push('加载步骤：')
+          state.steps.slice(-10).forEach(function (item) {
+            lines.push('· ' + item.message)
+          })
+          return lines.join('\n')
+        }
+
+        function renderDiagnostics(show) {
+          var log = $('sf-mask-log')
+          var actions = $('sf-mask-actions')
+          if (log) {
+            log.textContent = diagnosticText()
+            log.hidden = !show
+          }
+          if (actions) actions.hidden = !show
+        }
+
+        function failMessage(title, detail) {
+          var state = window.__skyfalconCockpit || { status: 'error' }
+          state.status = 'error'
+          var titleEl = $('sf-mask-title')
+          if (titleEl) {
+            titleEl.textContent = title
+            titleEl.style.color = '#ff5a5a'
+          }
+          setMaskText(detail)
+          setMaskElapsed('')
+          var spinner = document.querySelector('.sf-spinner')
+          if (spinner) spinner.hidden = true
+          renderDiagnostics(true)
+          window.sfLog('error', title + '：' + detail)
+          postToParent({ type: 'error', title: title, detail: detail, log: diagnosticText() })
         }
 
         function buildSdkAuth() {
@@ -638,46 +797,150 @@
           cameraAuthVerifyUrl: ''
         }
 
+        var cockpitMounted = false
+        var mountWatchdog = null
+        var navGuard = null
+        var bootStartedAt = 0
+
+        // 非 FH2 门户宿主中，驾驶舱微应用可能执行 window.location 全页跳转，
+        // 表现为 iframe 白屏/闪退。挂载完成前安装 beforeunload 守卫（官方推荐做法）。
+        function installNavGuard() {
+          if (navGuard) return
+          navGuard = function (event) {
+            event.preventDefault()
+            event.returnValue = ''
+          }
+          window.addEventListener('beforeunload', navGuard)
+        }
+
+        function removeNavGuard() {
+          if (!navGuard) return
+          window.removeEventListener('beforeunload', navGuard)
+          navGuard = null
+        }
+
+        function markMounted(payload) {
+          if (cockpitMounted) return
+          cockpitMounted = true
+          var state = window.__skyfalconCockpit
+          state.status = 'mounted'
+          state.mountedAt = Date.now()
+          window.sfLog('step', '收到 cockpit:mounted，驾驶舱已挂载')
+          removeNavGuard()
+          if (mountWatchdog) {
+            clearInterval(mountWatchdog)
+            mountWatchdog = null
+          }
+          var titleEl = $('sf-mask-title')
+          if (titleEl) {
+            titleEl.textContent = 'COCKPIT LIVE'
+            titleEl.style.color = ''
+          }
+          setMaskText('驾驶舱已就绪')
+          setMaskElapsed('')
+          hideMask()
+          postToParent({
+            type: 'ready',
+            gatewaySn: gatewaySn,
+            droneSn: droneSn,
+            detail: payload || null
+          })
+        }
+
+        function startMountWatchdog() {
+          bootStartedAt = Date.now()
+          mountWatchdog = setInterval(function () {
+            if (cockpitMounted) return
+            var elapsed = Math.round((Date.now() - bootStartedAt) / 1000)
+            setMaskElapsed('已用时 ' + elapsed + ' 秒 · 首次加载需下载 FlightHub 组件与地图资源')
+            var state = window.__skyfalconCockpit
+            var container = $('cockpit-app-container')
+            var hasWrapper = container && container.children.length > 0
+
+            // 有错误时把诊断信息展示出来，但继续等待微应用挂载
+            if (state.errors.length) renderDiagnostics(true)
+
+            // 微应用已渲染但 mounted 事件丢失：先撤掉遮罩，父页面标记为告警而不是“在线”
+            // 不置 cockpitMounted，后续若收到真实 mounted 事件仍可升级为“在线”
+            if (hasWrapper && elapsed >= 30) {
+              state.status = 'rendered'
+              window.sfLog('step', '检测到驾驶舱 DOM 已渲染，但未收到 cockpit:mounted，按已加载处理')
+              clearInterval(mountWatchdog)
+              mountWatchdog = null
+              removeNavGuard()
+              setMaskText('驾驶舱已渲染')
+              setMaskElapsed('')
+              hideMask()
+              postToParent({
+                type: 'warning',
+                title: '未收到挂载事件',
+                detail: '驾驶舱界面已渲染，但没有收到 cockpit:mounted 事件，请确认画面与控件是否正常。',
+                log: diagnosticText()
+              })
+              return
+            }
+
+            if (elapsed >= 60) {
+              clearInterval(mountWatchdog)
+              mountWatchdog = null
+              failMessage(
+                '驾驶舱加载超时',
+                'FlightHub 驾驶舱组件在 60 秒内没有完成挂载。请查看下方诊断信息，或点击“新窗口打开”重试。'
+              )
+              // 已判定失败，撤掉导航守卫，避免用户无法离开页面
+              removeNavGuard()
+            }
+          }, 1000)
+        }
+
         function startCockpit() {
           var FH2 = window.FH2
           if (!FH2) {
             failMessage('驾驶舱组件未加载', '未能获取 FlightHub 前端组件，请检查与 39.97.68.141 的网络连通性。')
             return
           }
+          if (location.protocol === 'https:' && /^http:\/\//i.test(SERVER_URL)) {
+            failMessage(
+              '协议不一致',
+              '当前页面通过 HTTPS 访问，但 FlightHub 组件地址仍为 HTTP，浏览器会拦截 Mixed Content。请改用 HTTP 访问平台，或将 FlightHub 地址切换为 HTTPS。'
+            )
+            return
+          }
+
+          window.sfLog('step', 'FH2 已就绪，开始初始化')
           localStorage.setItem('x-user-token', DEMO_TOKEN)
           var auth = buildSdkAuth()
 
+          installNavGuard()
+
           try {
+            if (typeof FH2.subscribe === 'function') {
+              FH2.subscribe('cockpit:mounted', function (payload) {
+                markMounted(payload)
+              })
+              window.sfLog('step', '已订阅 cockpit:mounted')
+            }
             FH2.initConfig({ serverUrl: SERVER_URL, wssUrl: WSS_URL, hostUrl: FRONT_HOST })
+            window.sfLog('step', 'initConfig 完成')
             FH2.initNotifyCenter(WSS_URL, auth)
+            window.sfLog('step', 'initNotifyCenter 完成')
             FH2.loadMap(SERVER_URL, auth, WSS_URL)
+            window.sfLog('step', 'loadMap 已调用')
             FH2.loadCockpit('cockpit-app-container', {
               gateway_sn: gatewaySn,
               drone_sn: droneSn,
               cockpitConfig: cockpitConfig
             })
+            window.sfLog('step', 'loadCockpit 已调用，等待微应用挂载')
           } catch (error) {
             console.error('[cockpit] 初始化失败', error)
             failMessage('驾驶舱初始化失败', error && error.message ? error.message : String(error))
+            removeNavGuard()
             return
           }
 
-          setTimeout(function () {
-            setMaskText('驾驶舱已就绪')
-            hideMask()
-          }, 2200)
-
-          if (window.parent && window.parent !== window) {
-            window.parent.postMessage(
-              {
-                source: 'skyfalcon-cockpit',
-                type: 'ready',
-                gatewaySn: gatewaySn,
-                droneSn: droneSn
-              },
-              '*'
-            )
-          }
+          postToParent({ type: 'loading', gatewaySn: gatewaySn, droneSn: droneSn })
+          startMountWatchdog()
         }
 
         function waitForFh2(deadline) {
@@ -686,7 +949,12 @@
             return
           }
           if (Date.now() > deadline) {
-            failMessage('驾驶舱组件加载超时', 'FlightHub 前端组件在 30 秒内未就绪，请检查网络。')
+            failMessage(
+              '驾驶舱组件加载超时',
+              'FlightHub 前端组件在 30 秒内未就绪。请确认浏览器能直接打开 ' +
+                FRONT_HOST +
+                '/paas.js，并检查控制台网络请求。'
+            )
             return
           }
           setMaskText('正在加载 FlightHub 驾驶舱组件…')
@@ -696,6 +964,7 @@
         }
 
         window.addEventListener('load', function () {
+          window.__skyfalconCockpit.status = 'loading'
           if (!gatewaySn) {
             failMessage('未选择机场', '请返回云隼平台，在驾驶舱页面选择要查看的机场与飞机。')
             return

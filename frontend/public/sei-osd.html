@@ -358,6 +358,7 @@
         <p class="note">
           SEI 内嵌于 WebRTC 视频码流，逐帧携带相机姿态与视场；OSD 走设备遥测通道，设备侧固定约 0.5Hz。
           上图 OSD 指标为字段变更速率（字段级），用于与 SEI 帧率做频率对照。
+          底座直播未被 SDK 识别为 RTC 通道时会自动降级为「模拟 SEI」（黄色标记），数据由 OSD 派生，仅供演示。
         </p>
         <p id="sei-diag" class="diag"></p>
       </section>
@@ -425,6 +426,7 @@
         var wsRetryTimer = null
         var pingTimer = null
         var centered = false
+        var centeredOnSei = false
         var seenKeys = {}
         var flashTimers = {}
 
@@ -437,6 +439,8 @@
 
         var activeSince = 0
         var diagHidden = true
+        // 只有几何参数真的变化时才重建 Cesium 实体；30Hz 重复写入会让贴地几何异步重建而闪烁
+        var lastGeometryKey = null
 
         var entities = {}
 
@@ -452,15 +456,17 @@
 
         function setText(id, text) {
           var el = $(id)
-          if (el) el.textContent = text
+          if (el && el.textContent !== text) el.textContent = text
         }
 
         function setDot(id, text, tone) {
           var el = $(id)
           if (!el) return
+          var b = el.querySelector('b')
+          // 30Hz 推送时不要反复重设 class / 文本，避免浏览器重排造成闪烁
+          if (b && b.textContent === text && el.classList.contains(tone || 'none')) return
           el.classList.remove('on', 'warn', 'err')
           if (tone) el.classList.add(tone)
-          var b = el.querySelector('b')
           if (b) b.textContent = text
         }
 
@@ -534,7 +540,9 @@
           setText('k-payload', message.payloadIndex === null || message.payloadIndex === undefined ? '—' : message.payloadIndex)
           if (message.active) {
             if (!activeSince) activeSince = Date.now()
-            if (message.arFrames > 0) {
+            if (message.simulated) {
+              setDot('sei-state', '模拟 SEI', 'warn')
+            } else if (message.arFrames > 0) {
               setDot('sei-state', 'LIVE SEI', 'on')
             } else {
               setDot('sei-state', 'AWAITING SEI', 'warn')
@@ -554,14 +562,21 @@
           if (fov) fov.innerHTML = num(message.fovHz, 1) + '<em>Hz</em>'
           if (osd) osd.innerHTML = num(message.osdFieldChanges, 0) + '<em>/s</em>'
           if (frames) frames.innerHTML = num(message.arFrames, 0) + '<em>帧</em>'
-          if (message.arFrames > 0) {
+          if (message.simulated) {
+            setDot('sei-state', '模拟 SEI', 'warn')
+            setDiag(SIM_DIAG)
+          } else if (message.arFrames > 0) {
             setDot('sei-state', 'LIVE SEI', 'on')
             setDiag(null)
           } else if (activeSince && Date.now() - activeSince > 8000) {
             setDot('sei-state', 'SEI 不可用', 'warn')
             setDiag(
-              '已开启直播，但 SDK 未收到 ArSeiInfo / FovSeiInfo 帧：当前底座返回 SRS/WHEP 直播地址，' +
-              'SDK 内部通道未建立（provider_type=0 → channel null），该类底座只提供视频流，不向 SDK 注入 SEI。' +
+              '已开启直播，但 SDK 未收到 ArSeiInfo / FovSeiInfo 帧：底座 /pf-live/api/v1/stream/start ' +
+              '返回 url_type=srs，当前 SDK 只识别 url_type=drtc（provider 2）或 ' +
+              'url_type=agora 且 provider_url 含 whep（provider 5）；srs 被解析为 provider_type=0，' +
+              'RtcChannelManager 报 channel is null，start() 失败后只能回退 startWithURL。' +
+              '失败发生在建立通道阶段，与媒体服务器上有没有视频流无关，外部推流也无法绕过；' +
+              '需让底座返回 SDK 支持的直播类型（推荐 drtc）。' +
               'OSD 遥测仍按设备侧 ~0.5Hz 正常推送；飞机与机场位置由 OSD 绘制，相机三轴/视锥等待 SEI。'
             )
           }
@@ -661,6 +676,12 @@
         }
 
         // ── SEI ───────────────────────────────────────────
+        var SIM_DIAG =
+          '当前为模拟 SEI：底座直播返回 url_type=srs，SDK 只识别 url_type=drtc 或 ' +
+          'url_type=agora 且 provider_url 含 whep，无法建立 RTC 通道，ArSeiInfo / FovSeiInfo 不会回调。' +
+          '相机三轴、视锥与位置由 OSD 遥测（经纬高 + 云台/飞机姿态）以 ~30Hz 派生，' +
+          '仅用于演示，不代表真实 SEI。'
+
         function handleSei(data) {
           state.sei = data
           setText('k-yaw', num(data.cameraYaw, 2) + '°')
@@ -672,20 +693,64 @@
           setText('k-hfov', num(data.hFovDeg, 1) + '°')
           setText('k-vfov', num(data.vFovDeg, 1) + '°')
           setText('k-drone', data.droneSn || droneSn || '—')
-          setDot('sei-state', 'LIVE SEI', 'on')
-          setDiag(null)
-          updateSeiGraphics()
+          var simulated = Boolean(data.simulated)
+          setDot('sei-state', simulated ? '模拟 SEI' : 'LIVE SEI', simulated ? 'warn' : 'on')
+          setDiag(simulated ? SIM_DIAG : null)
+          var geometryKey = [
+            data.cameraLat, data.cameraLng, data.cameraHeight, data.cameraYaw,
+            data.cameraPitch, data.cameraRoll, data.hFovDeg, data.vFovDeg, Boolean(data.simulated)
+          ].join('|')
+          if (geometryKey !== lastGeometryKey) {
+            lastGeometryKey = geometryKey
+            updateSeiGraphics()
+          }
           maybeCenter()
         }
 
         // ── Cesium ────────────────────────────────────────
+        // Bing 卫星影像：WGS84 坐标，与 OSD/SEI 的经纬度一致（高德/腾讯瓦片是 GCJ-02，
+        // 会有几百米偏移，不能直接混用）。Bing 使用 quadkey 寻址，这里实现一个最小
+        // ImageryProvider 适配 Cesium。
+        function createBingImageryProvider() {
+          var template = 'https://ecn.t{s}.tiles.virtualearth.net/tiles/a{quadkey}.jpeg?g=1'
+          var subdomains = ['0', '1', '2', '3']
+          var tiling = new Cesium.WebMercatorTilingScheme()
+          return {
+            url: template,
+            tileWidth: 256,
+            tileHeight: 256,
+            minimumLevel: 0,
+            maximumLevel: 19,
+            tilingScheme: tiling,
+            rectangle: tiling.rectangle,
+            tileDiscardPolicy: undefined,
+            hasAlphaChannel: false,
+            ready: true,
+            readyPromise: Promise.resolve(true),
+            errorEvent: new Cesium.Event(),
+            credit: new Cesium.Credit('© Bing Maps'),
+            getTileCredits: function () { return undefined },
+            pickFeatures: function () { return undefined },
+            requestImage: function (x, y, level, request) {
+              var quadkey = ''
+              for (var i = level; i > 0; i--) {
+                var digit = 0
+                var mask = 1 << (i - 1)
+                if ((x & mask) !== 0) digit += 1
+                if ((y & mask) !== 0) digit += 2
+                quadkey += digit
+              }
+              var sub = subdomains[(x + y) % subdomains.length]
+              var url = template.replace('{s}', sub).replace('{quadkey}', quadkey)
+              return Cesium.Resource.fetchImage({ url: url, request: request })
+            }
+          }
+        }
+
         function initViewer() {
+          var satelliteLayer = new Cesium.ImageryLayer(createBingImageryProvider())
           viewer = new Cesium.Viewer('cesium', {
-            baseLayer: Cesium.ImageryLayer.fromProviderAsync(
-              Cesium.TileMapServiceImageryProvider.fromUrl(
-                Cesium.buildModuleUrl('Assets/Textures/NaturalEarthII/')
-              )
-            ),
+            baseLayer: satelliteLayer,
             baseLayerPicker: false,
             geocoder: false,
             homeButton: false,
@@ -710,13 +775,23 @@
           } catch (error) {
             // 旧版本 Cesium 无该属性时忽略
           }
-          var layer = viewer.imageryLayers.get(0)
-          if (layer) {
-            layer.brightness = 0.4
-            layer.contrast = 1.22
-            layer.saturation = 0.3
-            layer.gamma = 0.85
+          // 兜底层：Cesium 自带的 NaturalEarthII 低清世界影像。若卫星瓦片不可达，
+          // 至少还能看到陆地轮廓，而不是一片黑。
+          try {
+            var fallbackLayer = Cesium.ImageryLayer.fromProviderAsync(
+              Cesium.TileMapServiceImageryProvider.fromUrl(
+                Cesium.buildModuleUrl('Assets/Textures/NaturalEarthII/')
+              )
+            )
+            viewer.imageryLayers.add(fallbackLayer, 0)
+          } catch (error) {
+            // 兜底层加载失败不影响卫星底图
           }
+          // 保持夜景 HUD 色调，但不要压太暗，否则卫星图细节会被吃掉显得模糊
+          satelliteLayer.brightness = 0.86
+          satelliteLayer.contrast = 1.1
+          satelliteLayer.saturation = 0.7
+          satelliteLayer.gamma = 0.95
           viewer.camera.setView({
             destination: Cesium.Cartesian3.fromDegrees(113.9, 22.6, 320000),
             orientation: { heading: 0, pitch: Cesium.Math.toRadians(-70), roll: 0 }
@@ -730,6 +805,57 @@
           frustum: Cesium.Color.fromCssColorString('#4aa8ff'),
           footprint: Cesium.Color.fromCssColorString('#f5b942'),
           aircraft: Cesium.Color.fromCssColorString('#dbe9ff')
+        }
+
+        // 模拟 SEI 没有视频帧，这里生成一张明确标注“模拟画面”的占位纹理，
+        // 贴在视锥落地的四边形上，避免看起来像真实视频。
+        function createPlaceholderFrame() {
+          var canvas = document.createElement('canvas')
+          canvas.width = 640
+          canvas.height = 480
+          var ctx = canvas.getContext('2d')
+          var gradient = ctx.createLinearGradient(0, 0, 0, 480)
+          gradient.addColorStop(0, '#0b1d33')
+          gradient.addColorStop(1, '#061019')
+          ctx.fillStyle = gradient
+          ctx.fillRect(0, 0, 640, 480)
+          ctx.strokeStyle = 'rgba(74, 168, 255, 0.16)'
+          ctx.lineWidth = 1
+          for (var x = 0; x <= 640; x += 40) {
+            ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 480); ctx.stroke()
+          }
+          for (var y = 0; y <= 480; y += 40) {
+            ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(640, y); ctx.stroke()
+          }
+          ctx.strokeStyle = 'rgba(46, 230, 214, 0.85)'
+          ctx.lineWidth = 2
+          ctx.beginPath(); ctx.moveTo(320, 196); ctx.lineTo(320, 284); ctx.stroke()
+          ctx.beginPath(); ctx.moveTo(276, 240); ctx.lineTo(364, 240); ctx.stroke()
+          ctx.beginPath(); ctx.arc(320, 240, 30, 0, Math.PI * 2); ctx.stroke()
+          ctx.strokeStyle = 'rgba(245, 185, 66, 0.9)'
+          ctx.lineWidth = 3
+          var m = 26
+          var len = 46
+          var corners = [[m, m, 1, 1], [640 - m, m, -1, 1], [m, 480 - m, 1, -1], [640 - m, 480 - m, -1, -1]]
+          for (var c = 0; c < corners.length; c++) {
+            var mark = corners[c]
+            ctx.beginPath()
+            ctx.moveTo(mark[0], mark[1] + mark[3] * len)
+            ctx.lineTo(mark[0], mark[1])
+            ctx.lineTo(mark[0] + mark[2] * len, mark[1])
+            ctx.stroke()
+          }
+          ctx.textAlign = 'center'
+          ctx.fillStyle = 'rgba(231, 238, 252, 0.92)'
+          ctx.font = '600 24px "Fira Code", monospace'
+          ctx.fillText('SIMULATED PAYLOAD VIEW', 320, 360)
+          ctx.fillStyle = 'rgba(245, 185, 66, 0.92)'
+          ctx.font = '600 16px "Fira Code", monospace'
+          ctx.fillText('模拟 SEI · 无视频流', 320, 392)
+          ctx.fillStyle = 'rgba(160, 178, 204, 0.82)'
+          ctx.font = '12px "Fira Code", monospace'
+          ctx.fillText('OSD-DERIVED FRAME · NOT LIVE VIDEO', 320, 418)
+          return canvas.toDataURL('image/png')
         }
 
         function createStaticEntities() {
@@ -858,7 +984,6 @@
               color: CONST.optical,
               outlineColor: Cesium.Color.WHITE.withAlpha(0.8),
               outlineWidth: 1,
-              heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
               disableDepthTestDistance: Number.POSITIVE_INFINITY
             }
           })
@@ -877,7 +1002,21 @@
               positions: [],
               width: 2,
               material: CONST.footprint,
-              clampToGround: true
+              // 不使用 clampToGround：射线求交已经落在椭球面上，贴地折线会异步重建地形几何，
+              // 高频更新时会闪烁
+              disableDepthTestDistance: Number.POSITIVE_INFINITY
+            }
+          })
+
+          entities.footprintImage = viewer.entities.add({
+            show: false,
+            polygon: {
+              hierarchy: new Cesium.PolygonHierarchy([]),
+              material: new Cesium.ImageMaterialProperty({
+                image: createPlaceholderFrame(),
+                transparent: true,
+                color: Cesium.Color.WHITE.withAlpha(0.72)
+              })
             }
           })
         }
@@ -895,6 +1034,14 @@
           entities.dock.show = true
         }
 
+        // DockOsd.height 是机场海拔（GND 原点），DroneOsd.height 是相对起飞点高度。
+        // 飞机、SEI 相机都必须画在「机场海拔 + 相对高度」的绝对位置上，否则两者会
+        // 在竖直方向错开一个机场海拔的高度。
+        function groundOriginHeight() {
+          var value = state.dock ? Number(state.dock.height) : NaN
+          return Number.isFinite(value) ? value : 0
+        }
+
         function updateAircraft() {
           var aircraft = state.aircraft
           if (!aircraft) {
@@ -902,7 +1049,11 @@
             entities.aircraftLabel.show = false
             return
           }
-          var center = Cesium.Cartesian3.fromDegrees(aircraft.longitude, aircraft.latitude, aircraft.height || 0)
+          var center = Cesium.Cartesian3.fromDegrees(
+            aircraft.longitude,
+            aircraft.latitude,
+            groundOriginHeight() + (Number(aircraft.height) || 0)
+          )
           var heading = state.heading || 0
           var frame = Cesium.Transforms.eastNorthUpToFixedFrame(center)
           var quaternion = Cesium.Transforms.headingPitchRollQuaternion(
@@ -1078,12 +1229,22 @@
             hits.push(point)
           }
           if (hits.length === 4) {
-            entities.footprint.polygon.hierarchy = new Cesium.PolygonHierarchy(hits)
-            entities.footprint.show = true
             entities.footprintOutline.polyline.positions = hits.concat([hits[0]])
             entities.footprintOutline.show = true
+            if (state.sei.simulated) {
+              // 模拟模式：把明确标注的占位画面贴到视锥落地的四边形上
+              entities.footprintImage.polygon.hierarchy = new Cesium.PolygonHierarchy(hits)
+              entities.footprintImage.polygon.stRotation = Cesium.Math.toRadians(yaw)
+              entities.footprintImage.show = true
+              entities.footprint.show = false
+            } else {
+              entities.footprintImage.show = false
+              entities.footprint.polygon.hierarchy = new Cesium.PolygonHierarchy(hits)
+              entities.footprint.show = true
+            }
           } else {
             entities.footprint.show = false
+            entities.footprintImage.show = false
             entities.footprintOutline.show = false
           }
 
@@ -1126,14 +1287,33 @@
         }
 
         function maybeCenter() {
+          // SEI 首次到达时，按相机朝向重新取景，保证视锥和贴地画面在视野内
+          var hasSei = state.sei && Number.isFinite(Number(state.sei.cameraLat))
+          if (hasSei && !centeredOnSei) {
+            centeredOnSei = true
+            centered = true
+            var seiYaw = Number(state.sei.cameraYaw) || 0
+            viewer.camera.flyTo({
+              destination: Cesium.Cartesian3.fromDegrees(
+                Number(state.sei.cameraLng),
+                Number(state.sei.cameraLat),
+                (Number(state.sei.cameraHeight) || 0) + 700
+              ),
+              orientation: {
+                heading: Cesium.Math.toRadians(seiYaw),
+                pitch: Cesium.Math.toRadians(-38),
+                roll: 0
+              },
+              duration: 1.6
+            })
+            return
+          }
           if (centered) return
-          var target = state.sei && Number.isFinite(Number(state.sei.cameraLat))
-            ? { lon: Number(state.sei.cameraLng), lat: Number(state.sei.cameraLat), height: Number(state.sei.cameraHeight) || 0 }
-            : state.aircraft
-              ? { lon: Number(state.aircraft.longitude), lat: Number(state.aircraft.latitude), height: Number(state.aircraft.height) || 0 }
-              : state.dock
-                ? { lon: Number(state.dock.longitude), lat: Number(state.dock.latitude), height: Number(state.dock.height) || 0 }
-                : null
+          var target = state.aircraft
+            ? { lon: Number(state.aircraft.longitude), lat: Number(state.aircraft.latitude), height: groundOriginHeight() + (Number(state.aircraft.height) || 0) }
+            : state.dock
+              ? { lon: Number(state.dock.longitude), lat: Number(state.dock.latitude), height: Number(state.dock.height) || 0 }
+              : null
           if (!target) return
           centered = true
           viewer.camera.flyTo({

@@ -155,9 +155,12 @@ DJI Cloud API 2 开发知识包已复制到项目内 `.claude/skills/`，Claude 
 
 ```bash
 # 后端（9080）
-cd backend
-mvn -DskipTests package
-java -jar target/skyfalcon-platform-0.0.1-SNAPSHOT.jar
+# 必须用平铺 classpath 启动；java -jar 可执行 jar 会让 FlightHub SDK 的 SWIG director
+# 在 native 线程里找不到 com/dji/flighthubsdk/generated/* 类，直接导致 JVM 崩溃。
+bash scripts/start-backend.sh
+# 等价命令：
+#   cd backend && mvn -DskipTests package
+#   java -cp "target/classes:target/lib/*" com.skyfalcon.platform.SkyFalconApplication
 
 # 前端（9090）
 cd frontend

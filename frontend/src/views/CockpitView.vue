@@ -8,6 +8,7 @@
         class="cockpit-iframe"
         title="FlightHub 驾驶舱"
         allow="autoplay; fullscreen; microphone; camera; clipboard-write"
+        @load="onFrameLoad"
       ></iframe>
       <div v-else class="cockpit-empty">
         <div class="empty-spinner" aria-hidden="true"></div>
@@ -46,8 +47,24 @@
       </label>
 
       <div class="toolbar-actions">
-        <span class="toolbar-status" :class="{ warn: statusTone === 'warn' }">{{ statusText }}</span>
+        <span class="toolbar-status" :class="statusTone">{{ statusText }}</span>
+        <button type="button" class="toolbar-btn" :disabled="!iframeSrc" @click="openStandalone">
+          独立打开
+        </button>
         <button type="button" class="toolbar-btn" @click="reload">重新加载</button>
+      </div>
+    </div>
+
+    <div v-if="errorInfo" class="cockpit-error" role="alert">
+      <div class="error-head">
+        <strong>{{ errorInfo.title }}</strong>
+        <button type="button" class="error-close" aria-label="关闭提示" @click="errorInfo = null">×</button>
+      </div>
+      <p class="error-detail">{{ errorInfo.detail }}</p>
+      <pre v-if="errorInfo.log" class="error-log">{{ errorInfo.log }}</pre>
+      <div class="error-actions">
+        <button type="button" class="toolbar-btn" @click="reload">重新加载</button>
+        <button type="button" class="toolbar-btn" @click="openStandalone">新窗口打开</button>
       </div>
     </div>
 
@@ -72,6 +89,8 @@ const loadError = ref('')
 const statusText = ref('准备就绪')
 const statusTone = ref('ok')
 const panelHint = ref('')
+const errorInfo = ref(null)
+const cockpitReady = ref(false)
 
 const dockOptions = computed(() =>
   devices.value
@@ -127,8 +146,40 @@ function restoreSelection() {
 
 function reload() {
   iframeKey.value += 1
+  errorInfo.value = null
+  panelHint.value = ''
+  cockpitReady.value = false
   statusText.value = '正在装载驾驶舱…'
   statusTone.value = 'ok'
+}
+
+function openStandalone() {
+  if (!iframeSrc.value) return
+  window.open(iframeSrc.value, '_blank', 'noopener')
+}
+
+function onFrameLoad(event) {
+  // 仅代表 cockpit.html 静态页加载完成，FH2 与微应用仍在初始化
+  if (cockpitReady.value) return
+  const win = event.target && event.target.contentWindow
+  if (!win) return
+  try {
+    // 同源时能读到地址；抛出说明 iframe 被微应用整页跳转到了 FH2 站点（Q6 闪退）
+    win.location.href
+  } catch {
+    statusText.value = '驾驶舱被重定向'
+    statusTone.value = 'error'
+    errorInfo.value = {
+      title: '驾驶舱被重定向到外部页面',
+      detail:
+        'FlightHub 微应用触发了整页跳转，iframe 已离开驾驶舱。请点击“新窗口打开”在新标签页加载，或刷新页面重试。',
+      log: ''
+    }
+    return
+  }
+  if (statusTone.value === 'error') return
+  statusText.value = '页面已加载，正在初始化 FH2…'
+  statusTone.value = 'warn'
 }
 
 function handleMessage(event) {
@@ -136,9 +187,32 @@ function handleMessage(event) {
   const data = event.data
   if (!data || data.source !== 'skyfalcon-cockpit') return
   if (data.type === 'ready') {
+    cockpitReady.value = true
     statusText.value = '驾驶舱在线'
     statusTone.value = 'ok'
+    errorInfo.value = null
     panelHint.value = ''
+  } else if (data.type === 'loading') {
+    cockpitReady.value = false
+    statusText.value = '正在初始化 FlightHub 驾驶舱…'
+    statusTone.value = 'warn'
+    errorInfo.value = null
+  } else if (data.type === 'warning') {
+    statusText.value = '已渲染（告警）'
+    statusTone.value = 'warn'
+    errorInfo.value = {
+      title: data.title || '驾驶舱告警',
+      detail: data.detail || '驾驶舱未返回具体原因，请查看下方提示。',
+      log: data.log || ''
+    }
+  } else if (data.type === 'error' || data.type === 'timeout') {
+    statusText.value = '驾驶舱异常'
+    statusTone.value = 'error'
+    errorInfo.value = {
+      title: data.title || (data.type === 'timeout' ? '驾驶舱加载超时' : '驾驶舱加载失败'),
+      detail: data.detail || '驾驶舱未能完成初始化，可尝试重新加载或在新窗口打开。',
+      log: data.log || ''
+    }
   } else if (data.type === 'panel-open') {
     panelHint.value = `扩展面板已打开：${data.panel === 'brief' ? '机队实时简报' : '机场与飞机遥测'}`
   } else if (data.type === 'panel-close') {
@@ -335,6 +409,10 @@ onBeforeUnmount(() => {
   color: var(--warn);
 }
 
+.toolbar-status.error {
+  color: #ff5a5a;
+}
+
 .toolbar-btn {
   padding: 6px 12px;
   border: 1px solid rgba(74, 168, 255, 0.32);
@@ -349,6 +427,76 @@ onBeforeUnmount(() => {
 .toolbar-btn:hover {
   border-color: var(--accent);
   background: rgba(74, 168, 255, 0.2);
+}
+
+.toolbar-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cockpit-error {
+  position: absolute;
+  top: 74px;
+  left: 16px;
+  z-index: 31;
+  width: min(560px, calc(100vw - 48px));
+  padding: 14px 16px;
+  border: 1px solid rgba(255, 90, 90, 0.45);
+  border-radius: 12px;
+  background: rgba(28, 8, 12, 0.94);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.error-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.error-head strong {
+  font-size: 13px;
+  color: #ff8080;
+}
+
+.error-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.error-detail {
+  margin: 0 0 10px;
+  line-height: 1.6;
+  color: var(--text);
+}
+
+.error-log {
+  max-height: 160px;
+  margin: 0 0 10px;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid rgba(255, 90, 90, 0.22);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #ffb4b4;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.error-actions {
+  display: flex;
+  gap: 10px;
 }
 
 .cockpit-hint {
