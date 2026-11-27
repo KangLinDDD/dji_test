@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>云隼飞行记录回放</title>
+
+    <script>
+      (function () {
+        var SERVER_URL = 'http://39.97.68.141:30812'
+        var FRONT_HOST = 'http://39.97.68.141'
+        var RUNTIME_BASE = 'http://39.97.68.141/paasjs-demo/sdk-runtime'
+
+        window.__SKYFALCON__ = {
+          serverUrl: SERVER_URL + '/gateway',
+          frontHost: FRONT_HOST,
+          wssUrl: 'ws://39.97.68.141:30812/openapi/v0.9/notification/ws/v1/notifications',
+          runtimeBase: RUNTIME_BASE
+        }
+
+        // 回放 SDK 在部分链路会调用 FH2 钩子；提供最小桩并转发事件
+        window.FH2 = window.FH2 || {
+          _emit: function (name, payload) {
+            try {
+              window.parent.postMessage(
+                {
+                  source: 'skyfalcon-flydata',
+                  type: 'sdk-event',
+                  name: name,
+                  payload: payload || null
+                },
+                '*'
+              )
+            } catch (error) {
+              /* 忽略跨窗口异常 */
+            }
+          },
+          _setCesiumViewer: function () {},
+          destroyWaylineCreation: function () {}
+        }
+
+        window.CESIUM_BASE_URL = RUNTIME_BASE + '/cesium/'
+        window.process = window.process || { env: { NODE_ENV: 'production' } }
+        window.CURRENT_BE_ENV_CONFIG = Object.assign(
+          { map: {}, ws: {}, zone: {}, server: '', server_url: SERVER_URL + '/gateway' },
+          window.CURRENT_BE_ENV_CONFIG
+        )
+        window.CURRENT_FE_ENV_CONFIG = Object.assign(
+          {
+            flySafeHost: FRONT_HOST,
+            configHost: FRONT_HOST,
+            terrainHost: FRONT_HOST,
+            terrainKey: ''
+          },
+          window.CURRENT_FE_ENV_CONFIG
+        )
+        window.$featureGateway = window.$featureGateway || []
+      })()
+    </script>
+
+    <link
+      rel="stylesheet"
+      href="http://39.97.68.141/paasjs-demo/sdk-runtime/cesium/Widgets/widgets.css"
+    />
+    <script src="http://39.97.68.141/paasjs-demo/sdk-runtime/cesium/Cesium.js"></script>
+    <link rel="stylesheet" href="http://39.97.68.141/paasjs-demo/fly-data-sdk/index.css" />
+    <script defer src="http://39.97.68.141/paasjs-demo/fly-data-sdk/index.js"></script>
+
+    <style>
+      :root {
+        --sf-bg: #060b16;
+        --sf-panel: rgba(9, 17, 31, 0.94);
+        --sf-border: rgba(74, 168, 255, 0.3);
+        --sf-text: #e7eefc;
+        --sf-soft: #b7c6dd;
+        --sf-muted: #8aa0c0;
+        --sf-accent: #4aa8ff;
+        --sf-accent-2: #2ee6d6;
+        --sf-danger: #ff5a5a;
+        --sf-mono: "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+        /* 回放 SDK 主题变量兜底（与平台 HUD 配色一致） */
+        --fh2-primary-color: #4aa8ff;
+        --fh2-primary-hover-color: #6fbcff;
+        --fh2-sub-primary-color: #14213a;
+        --fh2-sub-primary-hover-color: #1c2d4a;
+        --fh2-input-border-color: #1e2c46;
+        --fh2-list-primary-active-color: rgba(74, 168, 255, 0.22);
+        --fh2-list-primary-hover-color: rgba(74, 168, 255, 0.14);
+      }
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        background: var(--sf-bg);
+        color: var(--sf-text);
+        font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        overflow: hidden;
+      }
+      .fh2-container {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        width: 100vw;
+      }
+      #wayline-header {
+        height: 0;
+      }
+      .project-details {
+        position: relative;
+        width: 100%;
+        display: flex;
+        flex: 1;
+        overflow: hidden;
+      }
+      .project-details .right-micro-app {
+        position: relative;
+        display: flex;
+        flex: 1;
+        min-height: 0;
+      }
+      .project-details .right-micro-app .maps-micro-app {
+        display: flex;
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 100%;
+      }
+      .project-details .right-micro-app .map-app-placeholder {
+        flex: 1;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+      #map-app-global {
+        flex: 1;
+        min-height: 0;
+        height: 100%;
+      }
+      #fly-data-app-container {
+        flex: 0 0 452px;
+        width: 452px;
+        height: 100%;
+        min-height: 0;
+        overflow: hidden;
+        border-left: 1px solid var(--sf-border);
+        background: var(--sf-bg);
+      }
+      #fly-data-app-container > div {
+        height: 100%;
+      }
+
+      /* 顶部悬浮条 */
+      #sf-bar {
+        position: fixed;
+        top: 12px;
+        left: 14px;
+        z-index: 2147483000;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 12px;
+        border: 1px solid var(--sf-border);
+        border-radius: 12px;
+        background: rgba(6, 11, 22, 0.9);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+        backdrop-filter: blur(10px);
+        max-width: calc(100vw - 40px);
+      }
+      .sf-brand {
+        display: flex;
+        flex-direction: column;
+        line-height: 1.15;
+        padding-right: 12px;
+        border-right: 1px solid rgba(74, 168, 255, 0.18);
+      }
+      .sf-brand strong {
+        font-size: 12px;
+        letter-spacing: 1px;
+      }
+      .sf-brand span {
+        font-family: var(--sf-mono);
+        font-size: 9px;
+        letter-spacing: 2px;
+        color: var(--sf-accent-2);
+      }
+      #sf-status {
+        font-family: var(--sf-mono);
+        font-size: 11px;
+        color: var(--sf-soft);
+        max-width: 44vw;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #sf-status.error {
+        color: var(--sf-danger);
+      }
+      .sf-btn {
+        padding: 6px 12px;
+        border: 1px solid rgba(74, 168, 255, 0.32);
+        border-radius: 8px;
+        background: rgba(74, 168, 255, 0.1);
+        color: var(--sf-text);
+        font-size: 12px;
+        cursor: pointer;
+        transition: all 0.18s ease;
+        white-space: nowrap;
+      }
+      .sf-btn:hover {
+        border-color: var(--sf-accent);
+        background: rgba(74, 168, 255, 0.2);
+      }
+
+      #sf-mask {
+        position: fixed;
+        inset: 0;
+        z-index: 2147482999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        background:
+          radial-gradient(900px 520px at 50% 0%, rgba(74, 168, 255, 0.14), transparent 60%),
+          var(--sf-bg);
+        transition: opacity 0.4s ease;
+      }
+      #sf-mask.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .sf-spinner {
+        width: 44px;
+        height: 44px;
+        border: 3px solid rgba(74, 168, 255, 0.18);
+        border-top-color: var(--sf-accent);
+        border-radius: 50%;
+        animation: sf-spin 0.9s linear infinite;
+      }
+      @keyframes sf-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .sf-mask-text {
+        font-family: var(--sf-mono);
+        font-size: 12px;
+        letter-spacing: 3px;
+        color: var(--sf-soft);
+      }
+
+      @media (max-width: 900px) {
+        #fly-data-app-container {
+          flex-basis: 380px;
+          width: 380px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="fh2-container">
+      <div id="wayline-header"></div>
+      <div class="project-details">
+        <div id="project-middle-container"></div>
+        <div id="project-right-micro-app" class="right-micro-app">
+          <div class="maps-micro-app">
+            <div id="project-map-app-placeholder" class="map-app-placeholder">
+              <div id="map-app-global" class="map-app-container"></div>
+            </div>
+          </div>
+          <div id="fly-data-app-container"></div>
+        </div>
+      </div>
+    </div>
+
+    <div id="sf-bar">
+      <div class="sf-brand">
+        <strong id="sf-title">飞行记录回放</strong>
+        <span id="sf-eyebrow">FLIGHT RECORD REPLAY</span>
+      </div>
+      <span id="sf-status">正在加载回放 SDK…</span>
+      <button class="sf-btn" type="button" onclick="notifyBack()">返回任务列表</button>
+    </div>
+
+    <div id="sf-mask">
+      <div class="sf-spinner"></div>
+      <div class="sf-mask-text">FLY DATA SDK LOADING</div>
+    </div>
+
+    <script>
+      (function () {
+        'use strict'
+
+        var config = window.__SKYFALCON__
+        var params = new URLSearchParams(location.search)
+        var taskId = params.get('taskId') || ''
+        var taskName = params.get('name') || ''
+        var player = null
+
+        function $(id) {
+          return document.getElementById(id)
+        }
+
+        function setStatus(text, isError) {
+          var el = $('sf-status')
+          if (!el) return
+          el.textContent = text
+          el.classList.toggle('error', Boolean(isError))
+        }
+
+        function hideMask() {
+          var mask = $('sf-mask')
+          if (mask) mask.classList.add('hidden')
+        }
+
+        function post(payload) {
+          try {
+            window.parent.postMessage(
+              Object.assign({ source: 'skyfalcon-flydata' }, payload),
+              '*'
+            )
+          } catch (error) {
+            /* 忽略跨窗口异常 */
+          }
+        }
+
+        function notifyBack() {
+          post({ type: 'back' })
+        }
+
+        window.notifyBack = notifyBack
+
+        function apiAuth() {
+          return {
+            authKeys: ['user_id'],
+            headers: { user_id: 'paas_test' }
+          }
+        }
+
+        function notifyWsUrl() {
+          return config.wssUrl
+        }
+
+        async function boot() {
+          if (!taskId) {
+            setStatus('缺少 taskId，无法加载飞行记录', true)
+            hideMask()
+            post({ type: 'error', message: '缺少 taskId' })
+            return
+          }
+          if (!window.Cesium) {
+            setStatus('Cesium 未加载，请检查与 39.97.68.141 的网络连通性', true)
+            return
+          }
+          if (!window.FlyDataReplay) {
+            setStatus('飞行记录回放 SDK 未加载', true)
+            return
+          }
+
+          $('sf-title').textContent = taskName ? '回放：' + taskName : '飞行记录回放'
+          $('sf-eyebrow').textContent = 'TASK ' + taskId.slice(0, 8).toUpperCase()
+
+          var mountEl = document.createElement('div')
+          $('fly-data-app-container').appendChild(mountEl)
+
+          player = new window.FlyDataReplay({
+            taskId: taskId,
+            api: {
+              baseUrl: config.serverUrl,
+              auth: apiAuth()
+            },
+            hostUrl: config.frontHost,
+            runtimeDepsBasePath: config.runtimeBase,
+            map: {
+              mode: 'internal',
+              container: '#map-app-global',
+              env: {
+                cesiumBaseUrl: config.runtimeBase + '/cesium/',
+                terrainKey: '',
+                featureGateway: []
+              },
+              notifyWsUrl: notifyWsUrl(),
+              topo: { snList: [] }
+            },
+            locale: { language: 'zh' }
+          })
+
+          player.on('error', function (event) {
+            console.error('[FlyDataReplay error]', event && event.code, event && event.message)
+            setStatus(
+              '回放错误 ' + ((event && event.code) || '') + '：' +
+                ((event && event.message) || '未知错误'),
+              true
+            )
+            post({
+              type: 'error',
+              message: (event && event.message) || '回放加载失败'
+            })
+          })
+
+          player.on('back', function () {
+            notifyBack()
+          })
+
+          setStatus('正在加载地图与飞行轨迹…')
+          try {
+            await player.loadMap()
+            player.mount(mountEl)
+            hideMask()
+            setStatus('回放已就绪，使用下方时间轴回放航迹')
+            post({ type: 'ready', taskId: taskId })
+          } catch (error) {
+            console.error('[FlyDataReplay] 初始化失败', error)
+            var message = error && error.message ? error.message : String(error)
+            setStatus('回放初始化失败：' + message, true)
+            hideMask()
+            post({ type: 'error', message: message })
+          }
+        }
+
+        window.addEventListener('load', function () {
+          var startedAt = Date.now()
+          ;(function waitSdk() {
+            if (window.FlyDataReplay && window.Cesium) {
+              boot()
+              return
+            }
+            if (Date.now() - startedAt > 45000) {
+              setStatus('飞行记录回放 SDK 在 45 秒内未就绪', true)
+              return
+            }
+            setTimeout(waitSdk, 250)
+          })()
+        })
+
+        window.addEventListener('message', function (event) {
+          var data = event.data
+          if (data && data.source === 'skyfalcon-flydata-host' && data.type === 'close') {
+            post({ type: 'closed' })
+          }
+        })
+
+        window.addEventListener('beforeunload', function () {
+          if (player) {
+            try {
+              player.destroy()
+            } catch (error) {
+              /* 忽略 */
+            }
+            player = null
+          }
+        })
+      })()
+    </script>
+  </body>
+</html>

@@ -1,0 +1,18 @@
+# 构建产物与依赖缓存不进版本库；libs/ 的 SDK jar 需要随仓库提交才能离线构建
+target/
+dist/
+logs/
+node_modules/
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# SDK / 调试临时产物
+.tmp-inspect/
+.tmp-mcp/
+.tmp-agent-check.mjs
+.git-export/
+hs_err_pid*.log
+core.*
+flight_hub_sdk_*.log

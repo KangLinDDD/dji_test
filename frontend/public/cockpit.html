@@ -1,0 +1,720 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>云隼驾驶舱</title>
+    <script>
+      // FlightHub 2 前端底座：paas.js 会在 DOMContentLoaded 后加载 paas-core，
+      // 因此必须作为静态脚本在文档解析阶段引入。
+      document.write('<script src="http://39.97.68.141/paas.js" fh2><\/script>')
+    </script>
+    <style>
+      :root {
+        --sf-bg: #060b16;
+        --sf-panel: rgba(10, 19, 34, 0.94);
+        --sf-border: rgba(74, 168, 255, 0.32);
+        --sf-text: #e7eefc;
+        --sf-soft: #b7c6dd;
+        --sf-muted: #8aa0c0;
+        --sf-accent: #4aa8ff;
+        --sf-accent-2: #2ee6d6;
+        --sf-warn: #f5b942;
+        --sf-danger: #ff5a5a;
+        --sf-mono: "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        background: var(--sf-bg);
+        color: var(--sf-text);
+        font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        overflow: hidden;
+      }
+
+      /* 驾驶舱容器高度修复 */
+      #__qiankun_microapp_wrapper_for_cockpit_app__,
+      #__qiankun_microapp_wrapper_for_cockpit_app__ > div {
+        height: 100% !important;
+      }
+
+      .fh2-container {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        width: 100vw;
+      }
+      #project-app-container > div,
+      .map-app-container > div {
+        width: 100%;
+        height: 100%;
+      }
+      .project-details {
+        position: relative;
+        width: 100%;
+        display: flex;
+        flex: 1;
+        overflow: hidden;
+      }
+      .project-details .right-micro-app {
+        position: relative;
+        display: flex;
+        flex: 1;
+      }
+      .project-details .right-micro-app .maps-micro-app {
+        display: flex;
+        flex: 0 1 auto;
+        height: 100%;
+      }
+      .project-details .right-micro-app .map-app-placeholder {
+        flex: 1;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+      .project-details .right-micro-app .map-app-container {
+        height: 100%;
+        min-height: 0;
+      }
+      .project-right {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        flex: 1;
+        min-width: 0;
+      }
+      #cockpit-app-container {
+        height: 100%;
+      }
+
+      /* 加载遮罩 */
+      #sf-mask {
+        position: fixed;
+        inset: 0;
+        z-index: 99998;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        background:
+          radial-gradient(900px 520px at 50% 0%, rgba(74, 168, 255, 0.16), transparent 60%),
+          var(--sf-bg);
+        transition: opacity 0.45s ease;
+      }
+      #sf-mask.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .sf-spinner {
+        width: 46px;
+        height: 46px;
+        border: 3px solid rgba(74, 168, 255, 0.18);
+        border-top-color: var(--sf-accent);
+        border-radius: 50%;
+        animation: sf-spin 0.9s linear infinite;
+      }
+      @keyframes sf-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .sf-mask-text {
+        font-size: 13px;
+        letter-spacing: 3px;
+        color: var(--sf-soft);
+        font-family: var(--sf-mono);
+      }
+      .sf-mask-sub {
+        font-size: 12px;
+        color: var(--sf-muted);
+      }
+
+      /* 自定义内容面板 */
+      #sf-panel {
+        position: fixed;
+        top: 84px;
+        right: 24px;
+        z-index: 2147483000;
+        width: 420px;
+        max-width: calc(100vw - 48px);
+        max-height: calc(100vh - 130px);
+        display: none;
+        flex-direction: column;
+        border: 1px solid var(--sf-border);
+        border-radius: 14px;
+        background: var(--sf-panel);
+        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(74, 168, 255, 0.08) inset;
+        backdrop-filter: blur(14px);
+        overflow: hidden;
+      }
+      #sf-panel.open {
+        display: flex;
+        animation: sf-panel-in 0.22s ease-out;
+      }
+      @keyframes sf-panel-in {
+        from {
+          opacity: 0;
+          transform: translateY(-8px) scale(0.985);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+      .sf-panel-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 16px;
+        border-bottom: 1px solid rgba(74, 168, 255, 0.16);
+      }
+      .sf-panel-title {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .sf-panel-title strong {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 1px;
+      }
+      .sf-panel-title span {
+        font-size: 10px;
+        letter-spacing: 2px;
+        color: var(--sf-accent-2);
+        font-family: var(--sf-mono);
+        text-transform: uppercase;
+      }
+      .sf-panel-close {
+        width: 30px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+        border: 1px solid rgba(74, 168, 255, 0.24);
+        border-radius: 8px;
+        background: transparent;
+        color: var(--sf-soft);
+        font-size: 15px;
+        cursor: pointer;
+      }
+      .sf-panel-close:hover {
+        color: #fff;
+        border-color: var(--sf-accent);
+      }
+      .sf-panel-body {
+        padding: 14px 16px 16px;
+        overflow: auto;
+        font-size: 12px;
+        color: var(--sf-soft);
+      }
+      .sf-stat-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        margin-bottom: 14px;
+      }
+      .sf-stat {
+        padding: 10px 12px;
+        border: 1px solid rgba(74, 168, 255, 0.16);
+        border-radius: 10px;
+        background: rgba(74, 168, 255, 0.05);
+      }
+      .sf-stat b {
+        display: block;
+        font-size: 20px;
+        font-family: var(--sf-mono);
+        color: var(--sf-accent);
+        line-height: 1.2;
+      }
+      .sf-stat span {
+        font-size: 10px;
+        letter-spacing: 1px;
+        color: var(--sf-muted);
+      }
+      .sf-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .sf-list li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 7px 10px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.025);
+        font-family: var(--sf-mono);
+        font-size: 11px;
+      }
+      .sf-list li em {
+        font-style: normal;
+        color: var(--sf-muted);
+      }
+      .sf-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #54627a;
+        box-shadow: none;
+        flex: none;
+      }
+      .sf-dot.on {
+        background: var(--sf-accent-2);
+        box-shadow: 0 0 8px rgba(46, 230, 214, 0.7);
+      }
+      .sf-osd-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 6px 12px;
+        font-family: var(--sf-mono);
+        font-size: 11px;
+      }
+      .sf-osd-grid dt {
+        color: var(--sf-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .sf-osd-grid dd {
+        margin: 0;
+        color: var(--sf-text);
+        text-align: right;
+      }
+      .sf-osd-grid dd.changed {
+        color: var(--sf-warn);
+      }
+      .sf-section-title {
+        margin: 14px 0 8px;
+        font-size: 10px;
+        letter-spacing: 2px;
+        text-transform: uppercase;
+        color: var(--sf-accent-2);
+        font-family: var(--sf-mono);
+      }
+      .sf-error {
+        color: var(--sf-danger);
+      }
+      .sf-hint {
+        color: var(--sf-muted);
+        font-size: 11px;
+        line-height: 1.6;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="fh2-container">
+      <div id="cockpit-header-container"></div>
+      <div class="project-details router-cockpit">
+        <div id="project-app-container"></div>
+        <div id="project-middle-container"></div>
+        <div id="project-right-micro-app" class="right-micro-app">
+          <div class="maps-micro-app">
+            <div class="cockpit-left-border-container"></div>
+            <div id="project-map-app-placeholder" class="map-app-placeholder">
+              <div class="cockpit-dock-live-container"></div>
+              <div id="map-app-global" class="map-app-container"></div>
+              <div class="cockpit-bottom-border-container"></div>
+            </div>
+          </div>
+          <div class="project-right">
+            <div id="cockpit-app-container"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="sf-panel" role="dialog" aria-modal="false" aria-labelledby="sf-panel-title">
+      <div class="sf-panel-head">
+        <div class="sf-panel-title">
+          <strong id="sf-panel-title">驾驶舱扩展面板</strong>
+          <span id="sf-panel-eyebrow">SKYFALCON EXTENSION</span>
+        </div>
+        <button class="sf-panel-close" type="button" aria-label="关闭面板" onclick="closePanel()">✕</button>
+      </div>
+      <div class="sf-panel-body" id="sf-panel-body"></div>
+    </div>
+
+    <div id="sf-mask">
+      <div class="sf-spinner"></div>
+      <div class="sf-mask-text">COCKPIT LINKING</div>
+      <div class="sf-mask-sub" id="sf-mask-sub">正在连接 FlightHub 驾驶舱…</div>
+    </div>
+
+    <script>
+      (function () {
+        'use strict'
+
+        var SERVER_URL = 'http://39.97.68.141:30812'
+        var FRONT_HOST = 'http://39.97.68.141'
+        var WSS_URL = 'ws://39.97.68.141:30812/openapi/v0.9/notification/ws/v1/notifications'
+        var DEMO_TOKEN =
+          'eyJhbGciOiJIUzUxMiIsImtpZCI6IjU3YmQyNmEwLTYyMDktNGE5My1hNjg4LWY4NzUyYmU1ZDE5MSIsInR5cCI6IkpXVCJ9.' +
+          'eyJhY2NvdW50IjoiZGVmYXVsdCIsImV4cCI6MTkyNDgxOTIwMCwibmJmIjoxNjA5NDU5MjAwLCJvcmdhbml6YXRpb25fdXVpZCI6IjVhNmY5ZDRiLTJhMzgtNGI0Yi04NmY5LTNhNjc4ZGEwYmY4OCIsInByb2plY3RfdXVpZCI6IiIsInN1YiI6ImZoMiIsInVzZXJfaWQiOiJkZWZhdWx0In0.' +
+          'psKQTfTOEVB9fn0OrBW4puoHzIV6C9pgnwk6JqEjpwoPE4D1DDiLAuCbMcH_hpnb8DUZrWvNI6d6X7hQTHzEnQ'
+
+        var params = new URLSearchParams(location.search)
+        var gatewaySn = params.get('gatewaySn') || ''
+        var droneSn = params.get('droneSn') || ''
+        var started = false
+        var osdTimer = null
+        var osdCache = {}
+
+        function $(id) {
+          return document.getElementById(id)
+        }
+
+        function setMaskText(text) {
+          var el = $('sf-mask-sub')
+          if (el) el.textContent = text
+        }
+
+        function hideMask() {
+          var el = $('sf-mask')
+          if (el) el.classList.add('hidden')
+        }
+
+        function failMessage(title, detail) {
+          var mask = $('sf-mask')
+          if (!mask) return
+          mask.innerHTML =
+            '<div class="sf-mask-text" style="color:#ff5a5a">' +
+            escapeHtml(title) +
+            '</div><div class="sf-mask-sub" style="max-width:520px;text-align:center;line-height:1.7">' +
+            escapeHtml(detail) +
+            '</div>'
+        }
+
+        function escapeHtml(value) {
+          return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+        }
+
+        function buildSdkAuth() {
+          return {
+            authKeys: ['X-User-Token', 'user_id'],
+            headers: function () {
+              return {
+                'X-User-Token': localStorage.getItem('x-user-token') || DEMO_TOKEN,
+                user_id: 'paas_test'
+              }
+            }
+          }
+        }
+
+        // ── 自定义内容面板 ────────────────────────────────────
+        function openPanel(kind) {
+          var panel = $('sf-panel')
+          if (!panel) return
+          panel.classList.add('open')
+          var body = $('sf-panel-body')
+          if (kind === 'brief') {
+            $('sf-panel-title').textContent = '机队实时简报'
+            $('sf-panel-eyebrow').textContent = 'FLEET BRIEF'
+            body.innerHTML = '<div class="sf-hint">正在读取设备状态…</div>'
+            loadBrief(body)
+          } else {
+            $('sf-panel-title').textContent = '机场与飞机遥测'
+            $('sf-panel-eyebrow').textContent = 'LIVE TELEMETRY'
+            body.innerHTML = '<div class="sf-hint">正在读取 OSD 遥测…</div>'
+            loadTelemetry(body)
+            if (osdTimer) clearInterval(osdTimer)
+            osdTimer = setInterval(function () {
+              if (!panel.classList.contains('open')) {
+                clearInterval(osdTimer)
+                osdTimer = null
+                return
+              }
+              if ($('sf-panel-eyebrow').textContent !== 'LIVE TELEMETRY') return
+              loadTelemetry(body, true)
+            }, 2000)
+          }
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage(
+              { source: 'skyfalcon-cockpit', type: 'panel-open', panel: kind },
+              '*'
+            )
+          }
+        }
+
+        function closePanel() {
+          var panel = $('sf-panel')
+          if (panel) panel.classList.remove('open')
+          if (osdTimer) {
+            clearInterval(osdTimer)
+            osdTimer = null
+          }
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage({ source: 'skyfalcon-cockpit', type: 'panel-close' }, '*')
+          }
+        }
+
+        function loadBrief(body) {
+          fetch('/api/devices', { headers: { Accept: 'application/json' } })
+            .then(function (response) {
+              if (!response.ok) throw new Error('HTTP ' + response.status)
+              return response.json()
+            })
+            .then(function (devices) {
+              var docks = devices.filter(function (d) {
+                return d.deviceClass !== 'drone'
+              })
+              var drones = devices.filter(function (d) {
+                return d.deviceClass === 'drone'
+              })
+              function online(list) {
+                return list.filter(function (d) {
+                  return d.online
+                }).length
+              }
+              var html = ''
+              html += '<div class="sf-stat-grid">'
+              html +=
+                '<div class="sf-stat"><b>' +
+                online(docks) +
+                '/' +
+                docks.length +
+                '</b><span>机场在线</span></div>'
+              html +=
+                '<div class="sf-stat"><b>' +
+                online(drones) +
+                '/' +
+                drones.length +
+                '</b><span>飞机在线</span></div>'
+              html += '</div>'
+              html += '<div class="sf-section-title">设备清单</div><ul class="sf-list">'
+              devices.forEach(function (device) {
+                html +=
+                  '<li><span><span class="sf-dot ' +
+                  (device.online ? 'on' : '') +
+                  '"></span> ' +
+                  escapeHtml(device.name || device.sn) +
+                  '</span><em>' +
+                  escapeHtml(device.sn) +
+                  '</em></li>'
+              })
+              html += '</ul>'
+              html +=
+                '<div class="sf-hint" style="margin-top:12px">数据来自平台设备服务，每 10 秒随 SDK 轮询刷新。</div>'
+              body.innerHTML = html
+            })
+            .catch(function (error) {
+              body.innerHTML =
+                '<div class="sf-error">读取设备列表失败：' + escapeHtml(error.message) + '</div>'
+            })
+        }
+
+        function loadTelemetry(body, silent) {
+          var sns = []
+          if (gatewaySn) sns.push(gatewaySn)
+          if (droneSn) sns.push(droneSn)
+          if (!sns.length) {
+            body.innerHTML = '<div class="sf-hint">尚未选择机场或飞机。</div>'
+            return
+          }
+          Promise.all(
+            sns.map(function (sn) {
+              return fetch('/api/devices/' + encodeURIComponent(sn) + '/osd', {
+                headers: { Accept: 'application/json' }
+              }).then(function (response) {
+                if (!response.ok) throw new Error('HTTP ' + response.status)
+                return response.json()
+              })
+            })
+          )
+            .then(function (snapshots) {
+              var html = ''
+              snapshots.forEach(function (snapshot, index) {
+                var previous = osdCache[snapshot.sn] || {}
+                var current = {}
+                html +=
+                  '<div class="sf-section-title">' +
+                  (index === 0 ? '机场 ' : '飞机 ') +
+                  escapeHtml(snapshot.sn) +
+                  ' · ' +
+                  (snapshot.online ? '在线' : '离线') +
+                  '</div><dl class="sf-osd-grid">'
+                ;(snapshot.fields || []).forEach(function (field) {
+                  current[field.key] = field.value
+                  var changed = previous[field.key] !== undefined && previous[field.key] !== field.value
+                  html +=
+                    '<dt title="' +
+                    escapeHtml(field.label) +
+                    '">' +
+                    escapeHtml(field.label) +
+                    '</dt><dd class="' +
+                    (changed ? 'changed' : '') +
+                    '">' +
+                    escapeHtml(field.value) +
+                    escapeHtml(field.unit || '') +
+                    '</dd>'
+                })
+                html += '</dl>'
+                osdCache[snapshot.sn] = current
+              })
+              html +=
+                '<div class="sf-hint" style="margin-top:12px">OSD 每 2 秒采样一次，橙色数值表示相较上一采样发生变化。</div>'
+              body.innerHTML = html
+            })
+            .catch(function (error) {
+              if (!silent) {
+                body.innerHTML =
+                  '<div class="sf-error">读取遥测失败：' + escapeHtml(error.message) + '</div>'
+              }
+            })
+        }
+
+        // ── 驾驶舱配置：TopBar 与 leftToolbar 区各加一个自定义按钮 ──
+        var cockpitConfig = {
+          modules: {
+            topBar: {
+              visible: true,
+              features: {
+                deviceList: true,
+                relayTask: true,
+                wayline: true,
+                droneStatus: true,
+                customButtons: [
+                  {
+                    id: 'sf-fleet-brief',
+                    name: '机队简报',
+                    tips: '查看机场与飞机在线状态',
+                    iconUrl: '',
+                    cb: function () {
+                      openPanel('brief')
+                    }
+                  }
+                ]
+              }
+            },
+            messageDialog: {
+              hideMessageDialog: false
+            },
+            mainLive: {
+              visible: true,
+              features: {
+                leftToolbar: { visible: true },
+                rightToolbar: { visible: true },
+                flightControls: { visible: true },
+                bottomLeftInfo: { visible: true },
+                overlay: { visible: true },
+                footerItems: {
+                  customButtons: [
+                    {
+                      id: 'sf-telemetry',
+                      name: '遥测',
+                      tips: '查看机场与飞机的实时 OSD 遥测',
+                      iconUrl: '',
+                      cb: function () {
+                        openPanel('telemetry')
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            subLive: { visible: true, features: { aiLink: true } },
+            deviceList: { visible: false, features: { deviceCard: true, addRemoveDevice: true } },
+            map: { visible: true }
+          },
+          waylinePlanUrl: '',
+          cameraAuthVerifyUrl: ''
+        }
+
+        function startCockpit() {
+          var FH2 = window.FH2
+          if (!FH2) {
+            failMessage('驾驶舱组件未加载', '未能获取 FlightHub 前端组件，请检查与 39.97.68.141 的网络连通性。')
+            return
+          }
+          localStorage.setItem('x-user-token', DEMO_TOKEN)
+          var auth = buildSdkAuth()
+
+          try {
+            FH2.initConfig({ serverUrl: SERVER_URL, wssUrl: WSS_URL, hostUrl: FRONT_HOST })
+            FH2.initNotifyCenter(WSS_URL, auth)
+            FH2.loadMap(SERVER_URL, auth, WSS_URL)
+            FH2.loadCockpit('cockpit-app-container', {
+              gateway_sn: gatewaySn,
+              drone_sn: droneSn,
+              cockpitConfig: cockpitConfig
+            })
+          } catch (error) {
+            console.error('[cockpit] 初始化失败', error)
+            failMessage('驾驶舱初始化失败', error && error.message ? error.message : String(error))
+            return
+          }
+
+          setTimeout(function () {
+            setMaskText('驾驶舱已就绪')
+            hideMask()
+          }, 2200)
+
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage(
+              {
+                source: 'skyfalcon-cockpit',
+                type: 'ready',
+                gatewaySn: gatewaySn,
+                droneSn: droneSn
+              },
+              '*'
+            )
+          }
+        }
+
+        function waitForFh2(deadline) {
+          if (window.FH2 && typeof window.FH2.loadCockpit === 'function') {
+            startCockpit()
+            return
+          }
+          if (Date.now() > deadline) {
+            failMessage('驾驶舱组件加载超时', 'FlightHub 前端组件在 30 秒内未就绪，请检查网络。')
+            return
+          }
+          setMaskText('正在加载 FlightHub 驾驶舱组件…')
+          setTimeout(function () {
+            waitForFh2(deadline)
+          }, 250)
+        }
+
+        window.addEventListener('load', function () {
+          if (!gatewaySn) {
+            failMessage('未选择机场', '请返回云隼平台，在驾驶舱页面选择要查看的机场与飞机。')
+            return
+          }
+          waitForFh2(Date.now() + 30000)
+        })
+
+        window.addEventListener('beforeunload', function () {
+          try {
+            if (window.FH2 && typeof window.FH2.destroyCockpit === 'function') {
+              window.FH2.destroyCockpit()
+            }
+          } catch (error) {
+            /* 忽略销毁异常 */
+          }
+        })
+
+        window.skyfalconClosePanel = closePanel
+      })()
+    </script>
+  </body>
+</html>

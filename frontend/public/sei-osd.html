@@ -1,0 +1,1232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>云隼 SEI 与 OSD</title>
+
+    <script>
+      (function () {
+        var RUNTIME_BASE = 'http://39.97.68.141/paasjs-demo/sdk-runtime'
+        window.__SKYFALCON_SEI__ = {
+          runtimeBase: RUNTIME_BASE,
+          wsPath: '/ws/telemetry'
+        }
+        window.CESIUM_BASE_URL = RUNTIME_BASE + '/cesium/'
+      })()
+    </script>
+
+    <link
+      rel="stylesheet"
+      href="http://39.97.68.141/paasjs-demo/sdk-runtime/cesium/Widgets/widgets.css"
+    />
+    <script src="http://39.97.68.141/paasjs-demo/sdk-runtime/cesium/Cesium.js"></script>
+
+    <style>
+      :root {
+        --sf-bg: #060b16;
+        --sf-panel: rgba(8, 15, 28, 0.92);
+        --sf-border: rgba(74, 168, 255, 0.28);
+        --sf-border-soft: rgba(40, 58, 88, 0.7);
+        --sf-text: #e7eefc;
+        --sf-soft: #b7c6dd;
+        --sf-muted: #8aa0c0;
+        --sf-accent: #4aa8ff;
+        --sf-accent-2: #2ee6d6;
+        --sf-warn: #f5b942;
+        --sf-danger: #ff5a5a;
+        --sf-mono: "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: var(--sf-bg);
+        color: var(--sf-text);
+        font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      }
+      #cesium {
+        position: absolute;
+        inset: 0;
+      }
+      .cesium-viewer-bottom {
+        opacity: 0.45;
+      }
+
+      .hud {
+        position: absolute;
+        top: 14px;
+        left: 14px;
+        z-index: 10;
+        width: 372px;
+        max-height: calc(100% - 28px);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        overflow: auto;
+        padding-right: 2px;
+      }
+      .hud::-webkit-scrollbar {
+        width: 6px;
+      }
+      .hud::-webkit-scrollbar-thumb {
+        border-radius: 999px;
+        background: rgba(74, 168, 255, 0.3);
+      }
+      .card {
+        border: 1px solid var(--sf-border);
+        border-radius: 12px;
+        background: var(--sf-panel);
+        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+        backdrop-filter: blur(10px);
+        padding: 13px 15px;
+      }
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      .eyebrow {
+        font-family: var(--sf-mono);
+        font-size: 8.5px;
+        letter-spacing: 0.22em;
+        color: var(--sf-accent-2);
+      }
+      .card-head h2 {
+        margin: 3px 0 0;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .status-dot {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-family: var(--sf-mono);
+        font-size: 9px;
+        letter-spacing: 0.1em;
+        color: var(--sf-muted);
+        white-space: nowrap;
+      }
+      .status-dot i {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: currentColor;
+        box-shadow: 0 0 8px currentColor;
+      }
+      .status-dot.on {
+        color: var(--sf-accent-2);
+      }
+      .status-dot.warn {
+        color: var(--sf-warn);
+      }
+      .status-dot.err {
+        color: var(--sf-danger);
+      }
+      .freq-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+      }
+      .freq-cell {
+        border: 1px solid var(--sf-border-soft);
+        border-radius: 9px;
+        padding: 8px 10px;
+        background: rgba(9, 17, 31, 0.7);
+      }
+      .freq-cell span {
+        display: block;
+        font-size: 9.5px;
+        color: var(--sf-muted);
+        letter-spacing: 0.04em;
+      }
+      .freq-cell strong {
+        display: block;
+        margin-top: 4px;
+        font-family: var(--sf-mono);
+        font-size: 17px;
+        font-weight: 600;
+        color: var(--sf-accent);
+      }
+      .freq-cell strong em {
+        font-style: normal;
+        font-size: 10px;
+        color: var(--sf-muted);
+        margin-left: 3px;
+      }
+      .freq-cell.alt strong {
+        color: var(--sf-accent-2);
+      }
+      .note {
+        margin-top: 9px;
+        font-size: 10px;
+        line-height: 1.6;
+        color: var(--sf-muted);
+      }
+      .diag {
+        display: none;
+        margin-top: 9px;
+        padding: 8px 10px;
+        border-radius: 7px;
+        border: 1px solid rgba(245, 178, 72, 0.4);
+        background: rgba(245, 178, 72, 0.08);
+        font-size: 10.5px;
+        line-height: 1.65;
+        color: #f5c77a;
+      }
+      .diag.show {
+        display: block;
+      }
+      .kv-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px 12px;
+      }
+      .kv-grid div {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+      }
+      .kv-grid dt {
+        font-size: 9.5px;
+        color: var(--sf-muted);
+      }
+      .kv-grid dd {
+        margin: 0;
+        font-family: var(--sf-mono);
+        font-size: 11px;
+        color: var(--sf-soft);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .osd-block + .osd-block {
+        margin-top: 12px;
+        border-top: 1px solid rgba(40, 58, 88, 0.55);
+        padding-top: 10px;
+      }
+      .osd-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 10px;
+        color: var(--sf-muted);
+        margin-bottom: 7px;
+      }
+      .osd-title b {
+        color: var(--sf-soft);
+        font-weight: 600;
+      }
+      .osd-list {
+        max-height: 168px;
+        overflow: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        padding-right: 2px;
+      }
+      .osd-row {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 10px;
+        padding: 3px 6px;
+        border-radius: 5px;
+        font-size: 10.5px;
+      }
+      .osd-row:nth-child(odd) {
+        background: rgba(74, 168, 255, 0.04);
+      }
+      .osd-row.flash {
+        background: rgba(46, 230, 214, 0.16);
+      }
+      .osd-row span {
+        color: var(--sf-muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .osd-row code {
+        font-family: var(--sf-mono);
+        font-size: 10.5px;
+        color: var(--sf-text);
+        white-space: nowrap;
+      }
+      .osd-row code small {
+        color: var(--sf-muted);
+        font-size: 9px;
+        margin-left: 2px;
+      }
+      .osd-empty {
+        padding: 12px 4px;
+        font-size: 10.5px;
+        color: var(--sf-muted);
+      }
+      .legend {
+        position: absolute;
+        right: 14px;
+        bottom: 16px;
+        z-index: 10;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        padding: 8px 12px;
+        border: 1px solid var(--sf-border-soft);
+        border-radius: 999px;
+        background: rgba(6, 11, 22, 0.82);
+        backdrop-filter: blur(8px);
+        font-size: 10px;
+        color: var(--sf-soft);
+      }
+      .legend span {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .legend i {
+        width: 12px;
+        height: 3px;
+        border-radius: 2px;
+        background: currentColor;
+        box-shadow: 0 0 6px currentColor;
+      }
+      .lg-optical {
+        color: #ff6b6b;
+      }
+      .lg-axis {
+        color: #2ee6d6;
+      }
+      .lg-frustum {
+        color: #4aa8ff;
+      }
+      .lg-footprint {
+        color: #f5b942;
+      }
+      /* 左上阴影渐隐，突出 HUD */
+      .vignette {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        pointer-events: none;
+        background:
+          radial-gradient(600px 380px at 0 0, rgba(4, 9, 18, 0.72), transparent 60%),
+          radial-gradient(900px 500px at 100% 100%, rgba(4, 9, 18, 0.5), transparent 62%);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="cesium"></div>
+    <div class="vignette"></div>
+
+    <div class="hud">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <span class="eyebrow">FRAME-LEVEL TELEMETRY</span>
+            <h2>SEI 与 OSD 频率对照</h2>
+          </div>
+          <span id="link-status" class="status-dot"><i></i><b id="link-text">CONNECTING</b></span>
+        </div>
+        <div class="freq-grid">
+          <div class="freq-cell">
+            <span>SEI · AR 姿态</span>
+            <strong id="ar-hz">0<em>Hz</em></strong>
+          </div>
+          <div class="freq-cell">
+            <span>SEI · FOV 视场</span>
+            <strong id="fov-hz">0<em>Hz</em></strong>
+          </div>
+          <div class="freq-cell alt">
+            <span>OSD 字段变更</span>
+            <strong id="osd-hz">0<em>/s</em></strong>
+          </div>
+          <div class="freq-cell alt">
+            <span>累计 SEI 帧</span>
+            <strong id="ar-frames">0<em>帧</em></strong>
+          </div>
+        </div>
+        <p class="note">
+          SEI 内嵌于 WebRTC 视频码流，逐帧携带相机姿态与视场；OSD 走设备遥测通道，设备侧固定约 0.5Hz。
+          上图 OSD 指标为字段变更速率（字段级），用于与 SEI 帧率做频率对照。
+        </p>
+        <p id="sei-diag" class="diag"></p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <span class="eyebrow">CAMERA / SEI</span>
+            <h2>相机位姿</h2>
+          </div>
+          <span id="sei-state" class="status-dot"><i></i><b>WAITING</b></span>
+        </div>
+        <dl class="kv-grid">
+          <div><dt>偏航 Yaw</dt><dd id="k-yaw">—</dd></div>
+          <div><dt>俯仰 Pitch</dt><dd id="k-pitch">—</dd></div>
+          <div><dt>横滚 Roll</dt><dd id="k-roll">—</dd></div>
+          <div><dt>相机高度</dt><dd id="k-alt">—</dd></div>
+          <div><dt>北向偏移</dt><dd id="k-north">—</dd></div>
+          <div><dt>东向偏移</dt><dd id="k-east">—</dd></div>
+          <div><dt>水平视场角</dt><dd id="k-hfov">—</dd></div>
+          <div><dt>垂直视场角</dt><dd id="k-vfov">—</dd></div>
+          <div><dt>设备 SN</dt><dd id="k-drone">—</dd></div>
+          <div><dt>直播负载</dt><dd id="k-payload">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <span class="eyebrow">OSD SNAPSHOT</span>
+            <h2>遥测字段</h2>
+          </div>
+          <span id="osd-state" class="status-dot"><i></i><b>WAITING</b></span>
+        </div>
+        <div class="osd-block">
+          <div class="osd-title"><b>飞机 OSD</b><span id="osd-drone-ts">—</span></div>
+          <div id="drone-fields" class="osd-list">
+            <div class="osd-empty">等待飞机遥测…</div>
+          </div>
+        </div>
+        <div class="osd-block">
+          <div class="osd-title"><b>机场 OSD</b><span id="osd-dock-ts">—</span></div>
+          <div id="dock-fields" class="osd-list">
+            <div class="osd-empty">等待机场遥测…</div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="legend">
+      <span class="lg-optical"><i></i>光轴</span>
+      <span class="lg-axis"><i></i>相机三轴</span>
+      <span class="lg-frustum"><i></i>视锥线框</span>
+      <span class="lg-footprint"><i></i>贴地四边形</span>
+    </div>
+
+    <script>
+      (function () {
+        'use strict'
+
+        var params = new URLSearchParams(location.search)
+        var droneSn = params.get('droneSn') || ''
+        var viewer = null
+        var ws = null
+        var wsRetryTimer = null
+        var pingTimer = null
+        var centered = false
+        var seenKeys = {}
+        var flashTimers = {}
+
+        var state = {
+          sei: {},
+          aircraft: null,
+          dock: null,
+          heading: 0
+        }
+
+        var activeSince = 0
+        var diagHidden = true
+
+        var entities = {}
+
+        function $(id) {
+          return document.getElementById(id)
+        }
+
+        function num(value, digits) {
+          if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—'
+          var n = Number(value)
+          return digits === undefined ? String(n) : n.toFixed(digits)
+        }
+
+        function setText(id, text) {
+          var el = $(id)
+          if (el) el.textContent = text
+        }
+
+        function setDot(id, text, tone) {
+          var el = $(id)
+          if (!el) return
+          el.classList.remove('on', 'warn', 'err')
+          if (tone) el.classList.add(tone)
+          var b = el.querySelector('b')
+          if (b) b.textContent = text
+        }
+
+        // ── WebSocket ─────────────────────────────────────
+        function connectWs() {
+          if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+            return
+          }
+          var protocol = location.protocol === 'https:' ? 'wss://' : 'ws://'
+          var url = protocol + location.host + window.__SKYFALCON_SEI__.wsPath
+          setDot('link-status', 'CONNECTING', 'warn')
+          try {
+            ws = new WebSocket(url)
+          } catch (error) {
+            scheduleReconnect()
+            return
+          }
+          ws.onopen = function () {
+            setDot('link-status', 'LINKED', 'on')
+            send({ type: 'ping' })
+          }
+          ws.onmessage = function (event) {
+            var message
+            try {
+              message = JSON.parse(event.data)
+            } catch (error) {
+              return
+            }
+            handleMessage(message)
+          }
+          ws.onclose = function () {
+            setDot('link-status', 'RECONNECTING', 'warn')
+            scheduleReconnect()
+          }
+          ws.onerror = function () {
+            setDot('link-status', 'WS ERROR', 'err')
+          }
+        }
+
+        function scheduleReconnect() {
+          if (wsRetryTimer) return
+          wsRetryTimer = setTimeout(function () {
+            wsRetryTimer = null
+            connectWs()
+          }, 2500)
+        }
+
+        function send(payload) {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify(payload))
+          }
+        }
+
+        function handleMessage(message) {
+          if (!message || !message.type) return
+          if (message.type === 'sei') {
+            handleSei(message.data || {})
+          } else if (message.type === 'osd') {
+            handleOsd(message)
+          } else if (message.type === 'stats') {
+            handleStats(message)
+          } else if (message.type === 'status') {
+            handleStatus(message)
+          } else if (message.type === 'error') {
+            setDot('sei-state', 'ERROR', 'err')
+          }
+        }
+
+        function handleStatus(message) {
+          setText('k-drone', message.droneSn || droneSn || '—')
+          setText('k-payload', message.payloadIndex === null || message.payloadIndex === undefined ? '—' : message.payloadIndex)
+          if (message.active) {
+            if (!activeSince) activeSince = Date.now()
+            if (message.arFrames > 0) {
+              setDot('sei-state', 'LIVE SEI', 'on')
+            } else {
+              setDot('sei-state', 'AWAITING SEI', 'warn')
+            }
+          } else {
+            activeSince = 0
+            setDot('sei-state', message.error ? 'ERROR' : 'STANDBY', message.error ? 'err' : null)
+          }
+        }
+
+        function handleStats(message) {
+          var ar = $('ar-hz')
+          var fov = $('fov-hz')
+          var osd = $('osd-hz')
+          var frames = $('ar-frames')
+          if (ar) ar.innerHTML = num(message.arHz, 1) + '<em>Hz</em>'
+          if (fov) fov.innerHTML = num(message.fovHz, 1) + '<em>Hz</em>'
+          if (osd) osd.innerHTML = num(message.osdFieldChanges, 0) + '<em>/s</em>'
+          if (frames) frames.innerHTML = num(message.arFrames, 0) + '<em>帧</em>'
+          if (message.arFrames > 0) {
+            setDot('sei-state', 'LIVE SEI', 'on')
+            setDiag(null)
+          } else if (activeSince && Date.now() - activeSince > 8000) {
+            setDot('sei-state', 'SEI 不可用', 'warn')
+            setDiag(
+              '已开启直播，但 SDK 未收到 ArSeiInfo / FovSeiInfo 帧：当前底座返回 SRS/WHEP 直播地址，' +
+              'SDK 内部通道未建立（provider_type=0 → channel null），该类底座只提供视频流，不向 SDK 注入 SEI。' +
+              'OSD 遥测仍按设备侧 ~0.5Hz 正常推送；飞机与机场位置由 OSD 绘制，相机三轴/视锥等待 SEI。'
+            )
+          }
+        }
+
+        function setDiag(text) {
+          var el = $('sei-diag')
+          if (!el) return
+          if (!text) {
+            if (!diagHidden) {
+              el.classList.remove('show')
+              diagHidden = true
+            }
+            return
+          }
+          el.textContent = text
+          if (diagHidden) {
+            el.classList.add('show')
+            diagHidden = false
+          }
+        }
+
+        // ── OSD ───────────────────────────────────────────
+        function handleOsd(message) {
+          setText('osd-drone-ts', message.ts ? new Date(message.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '—')
+          updateFields('drone-fields', message.fields)
+          updateFields('dock-fields', message.dockFields)
+          if (message.fields && message.fields.length) {
+            setDot('osd-state', 'STREAMING', 'on')
+          }
+          state.aircraft = hasPosition(message.aircraft) ? message.aircraft : null
+          state.dock = hasPosition(message.dock) ? message.dock : null
+          state.heading = readHeading(message.fields)
+          updateAircraft()
+          updateDock()
+          maybeCenter()
+        }
+
+        function hasPosition(device) {
+          if (!device) return false
+          if (device.latitude === null || device.latitude === undefined) return false
+          if (device.longitude === null || device.longitude === undefined) return false
+          return Number.isFinite(Number(device.latitude)) && Number.isFinite(Number(device.longitude))
+        }
+
+        function readHeading(fields) {
+          if (!fields) return state.heading || 0
+          for (var i = 0; i < fields.length; i++) {
+            var field = fields[i]
+            if ((field.key === 'attitudeHead' || field.label === '航向角') && Number.isFinite(Number(field.value))) {
+              return Number(field.value) * Math.PI / 180
+            }
+          }
+          return state.heading || 0
+        }
+
+        function updateFields(containerId, fields) {
+          var container = $(containerId)
+          if (!container) return
+          if (!fields || !fields.length) {
+            container.innerHTML = '<div class="osd-empty">暂无遥测字段</div>'
+            return
+          }
+          var html = ''
+          for (var i = 0; i < fields.length; i++) {
+            var field = fields[i]
+            var key = containerId + ':' + field.key
+            var changed = seenKeys[key] !== undefined && seenKeys[key] !== field.value
+            seenKeys[key] = field.value
+            html +=
+              '<div class="osd-row' + (changed ? ' flash' : '') + '" data-key="' + escapeHtml(key) + '">' +
+              '<span>' + escapeHtml(field.label || field.key) + '</span>' +
+              '<code>' + escapeHtml(String(field.value)) +
+              (field.unit ? '<small>' + escapeHtml(field.unit) + '</small>' : '') +
+              '</code></div>'
+            if (changed) {
+              if (flashTimers[key]) clearTimeout(flashTimers[key])
+              flashTimers[key] = setTimeout(function (target) {
+                var row = container.querySelector('[data-key="' + cssEscape(target) + '"]')
+                if (row) row.classList.remove('flash')
+              }.bind(null, key), 900)
+            }
+          }
+          container.innerHTML = html
+        }
+
+        function escapeHtml(value) {
+          return String(value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+        }
+
+        function cssEscape(value) {
+          return String(value).replace(/"/g, '\\"')
+        }
+
+        // ── SEI ───────────────────────────────────────────
+        function handleSei(data) {
+          state.sei = data
+          setText('k-yaw', num(data.cameraYaw, 2) + '°')
+          setText('k-pitch', num(data.cameraPitch, 2) + '°')
+          setText('k-roll', num(data.cameraRoll, 2) + '°')
+          setText('k-alt', num(data.cameraHeight, 1) + ' m')
+          setText('k-north', num(data.northOffsetM, 2) + ' m')
+          setText('k-east', num(data.eastOffsetM, 2) + ' m')
+          setText('k-hfov', num(data.hFovDeg, 1) + '°')
+          setText('k-vfov', num(data.vFovDeg, 1) + '°')
+          setText('k-drone', data.droneSn || droneSn || '—')
+          setDot('sei-state', 'LIVE SEI', 'on')
+          setDiag(null)
+          updateSeiGraphics()
+          maybeCenter()
+        }
+
+        // ── Cesium ────────────────────────────────────────
+        function initViewer() {
+          viewer = new Cesium.Viewer('cesium', {
+            baseLayer: Cesium.ImageryLayer.fromProviderAsync(
+              Cesium.TileMapServiceImageryProvider.fromUrl(
+                Cesium.buildModuleUrl('Assets/Textures/NaturalEarthII/')
+              )
+            ),
+            baseLayerPicker: false,
+            geocoder: false,
+            homeButton: false,
+            sceneModePicker: false,
+            navigationHelpButton: false,
+            animation: false,
+            timeline: false,
+            fullscreenButton: false,
+            infoBox: false,
+            selectionIndicator: false,
+            shouldAnimate: true
+          })
+          var scene = viewer.scene
+          scene.backgroundColor = Cesium.Color.fromCssColorString('#060b16')
+          scene.globe.baseColor = Cesium.Color.fromCssColorString('#081222')
+          scene.globe.enableLighting = false
+          scene.globe.showGroundAtmosphere = false
+          scene.fog.enabled = false
+          try {
+            scene.skyAtmosphere.show = false
+            scene.skyBox.show = false
+          } catch (error) {
+            // 旧版本 Cesium 无该属性时忽略
+          }
+          var layer = viewer.imageryLayers.get(0)
+          if (layer) {
+            layer.brightness = 0.4
+            layer.contrast = 1.22
+            layer.saturation = 0.3
+            layer.gamma = 0.85
+          }
+          viewer.camera.setView({
+            destination: Cesium.Cartesian3.fromDegrees(113.9, 22.6, 320000),
+            orientation: { heading: 0, pitch: Cesium.Math.toRadians(-70), roll: 0 }
+          })
+          createStaticEntities()
+        }
+
+        var CONST = {
+          optical: Cesium.Color.fromCssColorString('#ff6b6b'),
+          axis: Cesium.Color.fromCssColorString('#2ee6d6'),
+          frustum: Cesium.Color.fromCssColorString('#4aa8ff'),
+          footprint: Cesium.Color.fromCssColorString('#f5b942'),
+          aircraft: Cesium.Color.fromCssColorString('#dbe9ff')
+        }
+
+        function createStaticEntities() {
+          entities.dock = viewer.entities.add({
+            show: false,
+            position: Cesium.Cartesian3.fromDegrees(0, 0, 0),
+            ellipse: {
+              semiMajorAxis: 14,
+              semiMinorAxis: 14,
+              material: Cesium.Color.fromCssColorString('#2ee6d6').withAlpha(0.2),
+              outline: true,
+              outlineColor: Cesium.Color.fromCssColorString('#2ee6d6').withAlpha(0.8),
+              height: 0
+            },
+            label: {
+              text: 'DOCK',
+              font: '11px "Fira Code", monospace',
+              fillColor: Cesium.Color.fromCssColorString('#2ee6d6'),
+              showBackground: true,
+              backgroundColor: Cesium.Color.fromCssColorString('#060b16').withAlpha(0.7),
+              pixelOffset: new Cesium.Cartesian2(0, -22),
+              heightReference: Cesium.HeightReference.RELATIVE_TO_GROUND,
+              disableDepthTestDistance: Number.POSITIVE_INFINITY
+            }
+          })
+
+          entities.aircraft = []
+          var parts = [
+            { name: 'fuselage', offset: [0, 0, 0], size: [1.6, 5.4, 1.6], shape: 'ellipsoid' },
+            { name: 'wing', offset: [0, -0.3, 0], size: [15, 2.6, 0.34], shape: 'box' },
+            { name: 'tail', offset: [0, -4.3, 0.15], size: [5.4, 1.5, 0.24], shape: 'box' },
+            { name: 'fin', offset: [0, -4.4, 1.05], size: [0.24, 1.9, 1.5], shape: 'box' }
+          ]
+          for (var i = 0; i < parts.length; i++) {
+            var part = parts[i]
+            var options = { show: false }
+            if (part.shape === 'ellipsoid') {
+              options.ellipsoid = {
+                radii: new Cesium.Cartesian3(part.size[0], part.size[1], part.size[2]),
+                material: CONST.aircraft.withAlpha(0.92),
+                outline: true,
+                outlineColor: Cesium.Color.fromCssColorString('#4aa8ff')
+              }
+            } else {
+              options.box = {
+                dimensions: new Cesium.Cartesian3(part.size[0], part.size[1], part.size[2]),
+                material: CONST.aircraft.withAlpha(0.9),
+                outline: true,
+                outlineColor: Cesium.Color.fromCssColorString('#4aa8ff')
+              }
+            }
+            var entity = viewer.entities.add(options)
+            entity.__part = part
+            entities.aircraft.push(entity)
+          }
+
+          entities.aircraftLabel = viewer.entities.add({
+            show: false,
+            label: {
+              text: 'AIRCRAFT',
+              font: '11px "Fira Code", monospace',
+              fillColor: Cesium.Color.fromCssColorString('#e7eefc'),
+              showBackground: true,
+              backgroundColor: Cesium.Color.fromCssColorString('#060b16').withAlpha(0.72),
+              pixelOffset: new Cesium.Cartesian2(0, -18),
+              disableDepthTestDistance: Number.POSITIVE_INFINITY
+            }
+          })
+
+          entities.axes = []
+          entities.axisLabels = []
+          for (var j = 0; j < 3; j++) {
+            entities.axes.push(viewer.entities.add({
+              show: false,
+              polyline: {
+                positions: [],
+                width: 2,
+                material: j === 0 ? CONST.optical : CONST.axis,
+                depthFailMaterial: new Cesium.PolylineDashMaterialProperty({
+                  color: (j === 0 ? CONST.optical : CONST.axis).withAlpha(0.4)
+                })
+              }
+            }))
+            entities.axisLabels.push(viewer.entities.add({
+              show: false,
+              position: Cesium.Cartesian3.fromDegrees(0, 0, 0),
+              label: {
+                text: j === 0 ? 'Z 光轴' : j === 1 ? 'X' : 'Y',
+                font: '10px "Fira Code", monospace',
+                fillColor: j === 0 ? CONST.optical : CONST.axis,
+                showBackground: false,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY
+              }
+            }))
+          }
+
+          entities.frustum = []
+          for (var k = 0; k < 12; k++) {
+            entities.frustum.push(viewer.entities.add({
+              show: false,
+              polyline: {
+                positions: [],
+                width: 1.4,
+                material: CONST.frustum.withAlpha(0.9)
+              }
+            }))
+          }
+
+          entities.opticalAxis = viewer.entities.add({
+            show: false,
+            polyline: {
+              positions: [],
+              width: 2.4,
+              material: new Cesium.PolylineGlowMaterialProperty({
+                color: CONST.optical,
+                glowPower: 0.22
+              })
+            }
+          })
+
+          entities.axisHit = viewer.entities.add({
+            show: false,
+            position: Cesium.Cartesian3.fromDegrees(0, 0, 0),
+            point: {
+              pixelSize: 9,
+              color: CONST.optical,
+              outlineColor: Cesium.Color.WHITE.withAlpha(0.8),
+              outlineWidth: 1,
+              heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+              disableDepthTestDistance: Number.POSITIVE_INFINITY
+            }
+          })
+
+          entities.footprint = viewer.entities.add({
+            show: false,
+            polygon: {
+              hierarchy: new Cesium.PolygonHierarchy([]),
+              material: CONST.footprint.withAlpha(0.16),
+              outline: false
+            }
+          })
+          entities.footprintOutline = viewer.entities.add({
+            show: false,
+            polyline: {
+              positions: [],
+              width: 2,
+              material: CONST.footprint,
+              clampToGround: true
+            }
+          })
+        }
+
+        function updateDock() {
+          var dock = state.dock
+          if (!dock) {
+            entities.dock.show = false
+            return
+          }
+          var position = Cesium.Cartesian3.fromDegrees(dock.longitude, dock.latitude, dock.height || 0)
+          entities.dock.position = position
+          entities.dock.ellipse.height = dock.height || 0
+          entities.dock.label.text = dock.name || dock.sn || 'DOCK'
+          entities.dock.show = true
+        }
+
+        function updateAircraft() {
+          var aircraft = state.aircraft
+          if (!aircraft) {
+            for (var i = 0; i < entities.aircraft.length; i++) entities.aircraft[i].show = false
+            entities.aircraftLabel.show = false
+            return
+          }
+          var center = Cesium.Cartesian3.fromDegrees(aircraft.longitude, aircraft.latitude, aircraft.height || 0)
+          var heading = state.heading || 0
+          var frame = Cesium.Transforms.eastNorthUpToFixedFrame(center)
+          var quaternion = Cesium.Transforms.headingPitchRollQuaternion(
+            center,
+            new Cesium.HeadingPitchRoll(heading, 0, 0)
+          )
+          for (var j = 0; j < entities.aircraft.length; j++) {
+            var entity = entities.aircraft[j]
+            var part = entity.__part
+            var offset = rotateOffset(part.offset, heading)
+            entity.position = Cesium.Matrix4.multiplyByPoint(frame, offset, new Cesium.Cartesian3())
+            entity.orientation = quaternion
+            entity.show = true
+          }
+          entities.aircraftLabel.position = Cesium.Matrix4.multiplyByPoint(
+            frame,
+            new Cesium.Cartesian3(0, 0, 12),
+            new Cesium.Cartesian3()
+          )
+          entities.aircraftLabel.label.text =
+            (aircraft.name || 'AIRCRAFT') + ' · ' + num(aircraft.height, 1) + ' m'
+          entities.aircraftLabel.show = true
+        }
+
+        function rotateOffset(offset, heading) {
+          var east = offset[0]
+          var north = offset[1]
+          var up = offset[2]
+          var cos = Math.cos(heading)
+          var sin = Math.sin(heading)
+          return new Cesium.Cartesian3(
+            east * cos + north * sin,
+            -east * sin + north * cos,
+            up
+          )
+        }
+
+        var DEG2RAD = Math.PI / 180
+
+        function rotateZYX(v, yaw, pitch, roll) {
+          var cy = Math.cos(yaw * DEG2RAD)
+          var sy = Math.sin(yaw * DEG2RAD)
+          var cp = Math.cos(pitch * DEG2RAD)
+          var sp = Math.sin(pitch * DEG2RAD)
+          var cr = Math.cos(roll * DEG2RAD)
+          var sr = Math.sin(roll * DEG2RAD)
+          var x1 = [v[0], cr * v[1] - sr * v[2], sr * v[1] + cr * v[2]]
+          var x2 = [cp * x1[0] + sp * x1[2], x1[1], -sp * x1[0] + cp * x1[2]]
+          return [cy * x2[0] - sy * x2[1], sy * x2[0] + cy * x2[1], x2[2]]
+        }
+
+        function nedToEcefDirection(lon, lat, height, ned) {
+          var enu = new Cesium.Cartesian3(ned[1], ned[0], -ned[2])
+          var rot = Cesium.Matrix4.getRotation(
+            Cesium.Transforms.eastNorthUpToFixedFrame(
+              Cesium.Cartesian3.fromDegrees(lon, lat, height)
+            ),
+            new Cesium.Matrix3()
+          )
+          var dir = Cesium.Matrix3.multiplyByVector(rot, enu, new Cesium.Cartesian3())
+          return Cesium.Cartesian3.normalize(dir, dir)
+        }
+
+        function cameraAxes(lon, lat, height, yaw, pitch, roll) {
+          return {
+            optical: nedToEcefDirection(lon, lat, height, rotateZYX([0, 0, 1], yaw, pitch, roll)),
+            right: nedToEcefDirection(lon, lat, height, rotateZYX([1, 0, 0], yaw, pitch, roll)),
+            down: nedToEcefDirection(lon, lat, height, rotateZYX([0, 1, 0], yaw, pitch, roll))
+          }
+        }
+
+        function rayGround(origin, target) {
+          var dir = Cesium.Cartesian3.subtract(target, origin, new Cesium.Cartesian3())
+          if (Cesium.Cartesian3.magnitudeSquared(dir) < 1e-6) return null
+          Cesium.Cartesian3.normalize(dir, dir)
+          var ray = new Cesium.Ray(origin, dir)
+          var interval = Cesium.IntersectionTests.rayEllipsoid(ray, Cesium.Ellipsoid.WGS84)
+          if (interval && interval.start >= 0) {
+            return Cesium.Ray.getPoint(ray, interval.start)
+          }
+          return null
+        }
+
+        function updateSeiGraphics() {
+          var data = state.sei
+          if (!data || !Number.isFinite(Number(data.cameraLat))) {
+            return
+          }
+          var lon = Number(data.cameraLng)
+          var lat = Number(data.cameraLat)
+          var height = Number(data.cameraHeight) || 0
+          var yaw = Number(data.cameraYaw) || 0
+          var pitch = Number(data.cameraPitch) || 0
+          var roll = Number(data.cameraRoll) || 0
+          var axes = cameraAxes(lon, lat, height, yaw, pitch, roll)
+          var origin = Cesium.Cartesian3.fromDegrees(lon, lat, height)
+
+          var axisLength = 18
+          var axisDirs = [axes.optical, axes.right, axes.down]
+          var labels = ['Z 光轴', 'X', 'Y']
+          for (var i = 0; i < 3; i++) {
+            var end = Cesium.Cartesian3.add(
+              origin,
+              Cesium.Cartesian3.multiplyByScalar(axisDirs[i], axisLength, new Cesium.Cartesian3()),
+              new Cesium.Cartesian3()
+            )
+            entities.axes[i].polyline.positions = [origin, end]
+            entities.axes[i].show = true
+            entities.axisLabels[i].position = end
+            entities.axisLabels[i].label.text = labels[i]
+            entities.axisLabels[i].show = true
+          }
+
+          var hFov = Number(data.hFovDeg)
+          var vFov = Number(data.vFovDeg)
+          if (!Number.isFinite(hFov) || hFov <= 0) hFov = 65
+          if (!Number.isFinite(vFov) || vFov <= 0) vFov = hFov / (4 / 3)
+          var hRad = hFov * DEG2RAD
+          var vRad = vFov * DEG2RAD
+          var far = Math.max(80, Math.min(1200, height * 1.6))
+          var near = 4
+
+          var farCenter = Cesium.Cartesian3.add(
+            origin,
+            Cesium.Cartesian3.multiplyByScalar(axes.optical, far, new Cesium.Cartesian3()),
+            new Cesium.Cartesian3()
+          )
+          var nearCenter = Cesium.Cartesian3.add(
+            origin,
+            Cesium.Cartesian3.multiplyByScalar(axes.optical, near, new Cesium.Cartesian3()),
+            new Cesium.Cartesian3()
+          )
+          var farW = far * Math.tan(hRad / 2)
+          var farH = far * Math.tan(vRad / 2)
+          var nearW = near * Math.tan(hRad / 2)
+          var nearH = near * Math.tan(vRad / 2)
+
+          var farCorners = [
+            corner(farCenter, axes.right, axes.down, -farW, -farH),
+            corner(farCenter, axes.right, axes.down, farW, -farH),
+            corner(farCenter, axes.right, axes.down, farW, farH),
+            corner(farCenter, axes.right, axes.down, -farW, farH)
+          ]
+          var nearCorners = [
+            corner(nearCenter, axes.right, axes.down, -nearW, -nearH),
+            corner(nearCenter, axes.right, axes.down, nearW, -nearH),
+            corner(nearCenter, axes.right, axes.down, nearW, nearH),
+            corner(nearCenter, axes.right, axes.down, -nearW, nearH)
+          ]
+
+          var segments = []
+          for (var f = 0; f < 4; f++) {
+            segments.push([origin, farCorners[f]])
+          }
+          for (var n = 0; n < 4; n++) {
+            segments.push([nearCorners[n], nearCorners[(n + 1) % 4]])
+            segments.push([farCorners[n], farCorners[(n + 1) % 4]])
+            segments.push([nearCorners[n], farCorners[n]])
+          }
+          for (var s = 0; s < entities.frustum.length; s++) {
+            entities.frustum[s].polyline.positions = segments[s]
+            entities.frustum[s].show = true
+          }
+
+          var hit = rayGround(origin, farCorners[0])
+          var hits = []
+          for (var h = 0; h < 4; h++) {
+            var point = rayGround(origin, farCorners[h])
+            if (!point) {
+              hits = []
+              break
+            }
+            hits.push(point)
+          }
+          if (hits.length === 4) {
+            entities.footprint.polygon.hierarchy = new Cesium.PolygonHierarchy(hits)
+            entities.footprint.show = true
+            entities.footprintOutline.polyline.positions = hits.concat([hits[0]])
+            entities.footprintOutline.show = true
+          } else {
+            entities.footprint.show = false
+            entities.footprintOutline.show = false
+          }
+
+          var opticalHit = rayGround(
+            origin,
+            Cesium.Cartesian3.add(
+              origin,
+              Cesium.Cartesian3.multiplyByScalar(axes.optical, 2000, new Cesium.Cartesian3()),
+              new Cesium.Cartesian3()
+            )
+          )
+          if (opticalHit) {
+            entities.opticalAxis.polyline.positions = [origin, opticalHit]
+            entities.axisHit.position = opticalHit
+            entities.axisHit.show = true
+          } else {
+            entities.opticalAxis.polyline.positions = [
+              origin,
+              Cesium.Cartesian3.add(
+                origin,
+                Cesium.Cartesian3.multiplyByScalar(axes.optical, 600, new Cesium.Cartesian3()),
+                new Cesium.Cartesian3()
+              )
+            ]
+            entities.axisHit.show = false
+          }
+          entities.opticalAxis.show = true
+        }
+
+        function corner(center, right, down, w, h) {
+          return Cesium.Cartesian3.add(
+            center,
+            Cesium.Cartesian3.add(
+              Cesium.Cartesian3.multiplyByScalar(right, w, new Cesium.Cartesian3()),
+              Cesium.Cartesian3.multiplyByScalar(down, h, new Cesium.Cartesian3()),
+              new Cesium.Cartesian3()
+            ),
+            new Cesium.Cartesian3()
+          )
+        }
+
+        function maybeCenter() {
+          if (centered) return
+          var target = state.sei && Number.isFinite(Number(state.sei.cameraLat))
+            ? { lon: Number(state.sei.cameraLng), lat: Number(state.sei.cameraLat), height: Number(state.sei.cameraHeight) || 0 }
+            : state.aircraft
+              ? { lon: Number(state.aircraft.longitude), lat: Number(state.aircraft.latitude), height: Number(state.aircraft.height) || 0 }
+              : state.dock
+                ? { lon: Number(state.dock.longitude), lat: Number(state.dock.latitude), height: Number(state.dock.height) || 0 }
+                : null
+          if (!target) return
+          centered = true
+          viewer.camera.flyTo({
+            destination: Cesium.Cartesian3.fromDegrees(target.lon, target.lat, target.height + 900),
+            orientation: {
+              heading: 0,
+              pitch: Cesium.Math.toRadians(-52),
+              roll: 0
+            },
+            duration: 1.6
+          })
+        }
+
+        // ── 初始化 ────────────────────────────────────────
+        async function boot() {
+          if (!window.Cesium) {
+            setDot('link-status', 'CESIUM MISSING', 'err')
+            return
+          }
+          initViewer()
+          connectWs()
+          pingTimer = setInterval(function () {
+            send({ type: 'ping' })
+          }, 20000)
+
+          if (droneSn) {
+            try {
+              var response = await fetch('/api/sei/osd?droneSn=' + encodeURIComponent(droneSn))
+              if (response.ok) {
+                var snapshot = await response.json()
+                handleOsd(snapshot)
+              }
+            } catch (error) {
+              // 首屏 OSD 失败不影响实时推送
+            }
+            try {
+              var statusResponse = await fetch('/api/sei/status')
+              if (statusResponse.ok) {
+                handleStatus(await statusResponse.json())
+              }
+            } catch (error) {
+              // 忽略
+            }
+          }
+        }
+
+        window.addEventListener('load', function () {
+          var startedAt = Date.now()
+          ;(function waitCesium() {
+            if (window.Cesium) {
+              boot()
+              return
+            }
+            if (Date.now() - startedAt > 30000) {
+              setDot('link-status', 'CESIUM TIMEOUT', 'err')
+              return
+            }
+            setTimeout(waitCesium, 200)
+          })()
+        })
+
+        window.addEventListener('message', function (event) {
+          var data = event.data
+          if (!data || data.source !== 'skyfalcon-sei-host') return
+          if (data.type === 'close') {
+            try {
+              window.parent.postMessage({ source: 'skyfalcon-sei', type: 'closed' }, '*')
+            } catch (error) {
+              /* 忽略 */
+            }
+          }
+        })
+
+        window.addEventListener('beforeunload', function () {
+          if (pingTimer) clearInterval(pingTimer)
+          if (wsRetryTimer) clearTimeout(wsRetryTimer)
+          if (ws) {
+            try {
+              ws.close()
+            } catch (error) {
+              /* 忽略 */
+            }
+          }
+          if (viewer) {
+            try {
+              viewer.destroy()
+            } catch (error) {
+              /* 忽略 */
+            }
+            viewer = null
+          }
+        })
+      })()
+    </script>
+  </body>
+</html>

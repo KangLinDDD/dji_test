@@ -1,0 +1,46 @@
+server:
+  port: 9080
+
+spring:
+  application:
+    name: skyfalcon-platform
+
+skyfalcon:
+  sdk:
+    enabled: true
+    # 本机已部署的 FlightHub 底座（ECS 公网 IP）
+    address: 39.97.68.141
+    port: "30812"
+    user-id: paas_test
+    notification-server-address: ws://39.97.68.141:30812/openapi/v0.9/notification/ws/v1/notifications
+    log-level: info
+    log-to-console: false
+    log-file-path: logs/flighthub-sdk.log
+    refresh-interval-ms: 10000
+    device-list-timeout-ms: 20000
+    init-retry-ms: 30000
+
+  # 第七步：AI Agent（dji-cloud-api MCP + 规划模型）
+  agent:
+    plan-ttl-ms: 600000
+    max-steps: 8
+    mcp:
+      base-url: ${SKYFALCON_MCP_BASE_URL:http://127.0.0.1:8080}
+      path: ${SKYFALCON_MCP_PATH:/pf-devkit/ai-plugin/mcp}
+      token: ${SKYFALCON_MCP_TOKEN:}
+      connect-timeout-ms: 15000
+      call-timeout-ms: 120000
+      session-ttl-ms: 300000
+    llm:
+      base-url: ${ANTHROPIC_BASE_URL:https://api.deepseek.com/anthropic}
+      api-key: ${ANTHROPIC_API_KEY:}
+      auth-token: ${ANTHROPIC_AUTH_TOKEN:}
+      model: ${ANTHROPIC_MODEL:deepseek-flash}
+      max-tokens: 4096
+      timeout-ms: 90000
+
+logging:
+  level:
+    root: info
+    com.skyfalcon.platform.service.DeviceSdkService: info
+    com.skyfalcon.platform.agent: info

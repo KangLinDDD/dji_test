@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>云隼航线编辑器</title>
+
+    <script>
+      (function () {
+        var SERVER_URL = 'http://39.97.68.141:30812'
+        var FRONT_HOST = 'http://39.97.68.141'
+        var RUNTIME_BASE = 'http://39.97.68.141/paasjs-demo/sdk-runtime'
+
+        window.__SKYFALCON__ = {
+          serverUrl: SERVER_URL + '/gateway',
+          frontHost: FRONT_HOST,
+          wssUrl: 'ws://39.97.68.141:30812/openapi/v0.9/notification/ws/v1/notifications',
+          runtimeBase: RUNTIME_BASE
+        }
+
+        // 航线 SDK 会调用 window.FH2 的少量钩子；这里提供最小桩实现，
+        // 并把保存事件转发给云隼平台。
+        window.FH2 = window.FH2 || {
+          _emit: function (name, payload) {
+            try {
+              window.parent.postMessage(
+                {
+                  source: 'skyfalcon-wayline',
+                  type: 'sdk-event',
+                  name: name,
+                  payload: payload || null
+                },
+                '*'
+              )
+            } catch (error) {
+              /* 跨窗口通信失败时忽略 */
+            }
+          },
+          _setCesiumViewer: function () {},
+          destroyWaylineCreation: function () {}
+        }
+
+        // 运行时环境兜底（无 paas.js）
+        window.CESIUM_BASE_URL = RUNTIME_BASE + '/cesium/'
+        window.process = window.process || { env: { NODE_ENV: 'production' } }
+        window.CURRENT_BE_ENV_CONFIG = Object.assign(
+          { map: {}, ws: {}, zone: {}, server: '', server_url: SERVER_URL + '/gateway' },
+          window.CURRENT_BE_ENV_CONFIG
+        )
+        window.CURRENT_FE_ENV_CONFIG = Object.assign(
+          {
+            flySafeHost: FRONT_HOST,
+            configHost: FRONT_HOST,
+            terrainHost: FRONT_HOST,
+            terrainKey: ''
+          },
+          window.CURRENT_FE_ENV_CONFIG
+        )
+        window.$featureGateway = window.$featureGateway || []
+      })()
+    </script>
+
+    <link
+      rel="stylesheet"
+      href="http://39.97.68.141/paasjs-demo/sdk-runtime/cesium/Widgets/widgets.css"
+    />
+    <script src="http://39.97.68.141/paasjs-demo/sdk-runtime/cesium/Cesium.js"></script>
+    <link
+      rel="stylesheet"
+      href="http://39.97.68.141/paasjs-demo/wayline-edit-sdk/index.css"
+    />
+    <script defer src="http://39.97.68.141/paasjs-demo/wayline-edit-sdk/index.js"></script>
+
+    <style>
+      :root {
+        --sf-bg: #060b16;
+        --sf-panel: rgba(9, 17, 31, 0.94);
+        --sf-border: rgba(74, 168, 255, 0.3);
+        --sf-text: #e7eefc;
+        --sf-soft: #b7c6dd;
+        --sf-muted: #8aa0c0;
+        --sf-accent: #4aa8ff;
+        --sf-accent-2: #2ee6d6;
+        --sf-danger: #ff5a5a;
+        --sf-mono: "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        padding: 0;
+        background: var(--sf-bg);
+        color: var(--sf-text);
+        font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+        overflow: hidden;
+      }
+      .fh2-container {
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        width: 100vw;
+      }
+      .project-details {
+        position: relative;
+        width: 100%;
+        display: flex;
+        flex: 1;
+        overflow: hidden;
+      }
+      .project-details .right-micro-app {
+        position: relative;
+        display: flex;
+        flex: 1;
+      }
+      .project-details .right-micro-app .maps-micro-app {
+        display: flex;
+        flex: 0 1 auto;
+        height: 100%;
+        flex: 1;
+      }
+      .project-details .right-micro-app .map-app-placeholder {
+        flex: 1;
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+      .project-details .right-micro-app .map-app-container {
+        height: 100%;
+        min-height: 0;
+      }
+      #wayline-app-container,
+      #uranus-wayline-app {
+        height: 100%;
+      }
+
+      /* 顶部悬浮条 */
+      #sf-bar {
+        position: fixed;
+        top: 12px;
+        left: 14px;
+        z-index: 2147483000;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 12px;
+        border: 1px solid var(--sf-border);
+        border-radius: 12px;
+        background: rgba(6, 11, 22, 0.9);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+        backdrop-filter: blur(10px);
+      }
+      .sf-brand {
+        display: flex;
+        flex-direction: column;
+        line-height: 1.15;
+        padding-right: 12px;
+        border-right: 1px solid rgba(74, 168, 255, 0.18);
+      }
+      .sf-brand strong {
+        font-size: 12px;
+        letter-spacing: 1px;
+      }
+      .sf-brand span {
+        font-family: var(--sf-mono);
+        font-size: 9px;
+        letter-spacing: 2px;
+        color: var(--sf-accent-2);
+      }
+      #sf-status {
+        font-family: var(--sf-mono);
+        font-size: 11px;
+        color: var(--sf-soft);
+        max-width: 46vw;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #sf-status.error {
+        color: var(--sf-danger);
+      }
+      .sf-btn {
+        padding: 6px 12px;
+        border: 1px solid rgba(74, 168, 255, 0.32);
+        border-radius: 8px;
+        background: rgba(74, 168, 255, 0.1);
+        color: var(--sf-text);
+        font-size: 12px;
+        cursor: pointer;
+        transition: all 0.18s ease;
+      }
+      .sf-btn:hover {
+        border-color: var(--sf-accent);
+        background: rgba(74, 168, 255, 0.2);
+      }
+      .sf-btn.primary {
+        border-color: rgba(46, 230, 214, 0.4);
+        background: rgba(46, 230, 214, 0.12);
+        color: var(--sf-accent-2);
+      }
+
+      #sf-mask {
+        position: fixed;
+        inset: 0;
+        z-index: 2147482999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        background:
+          radial-gradient(900px 520px at 50% 0%, rgba(74, 168, 255, 0.14), transparent 60%),
+          var(--sf-bg);
+        transition: opacity 0.4s ease;
+      }
+      #sf-mask.hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .sf-spinner {
+        width: 44px;
+        height: 44px;
+        border: 3px solid rgba(74, 168, 255, 0.18);
+        border-top-color: var(--sf-accent);
+        border-radius: 50%;
+        animation: sf-spin 0.9s linear infinite;
+      }
+      @keyframes sf-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .sf-mask-text {
+        font-family: var(--sf-mono);
+        font-size: 12px;
+        letter-spacing: 3px;
+        color: var(--sf-soft);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="fh2-container">
+      <div id="wayline-header"></div>
+      <div class="project-details">
+        <div id="project-middle-container"></div>
+        <div id="project-right-micro-app" class="right-micro-app">
+          <div class="maps-micro-app">
+            <div id="project-map-app-placeholder" class="map-app-placeholder">
+              <div id="map-app-global" class="map-app-container"></div>
+            </div>
+          </div>
+          <div id="wayline-app-container">
+            <div id="uranus-wayline-app"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="sf-bar">
+      <div class="sf-brand">
+        <strong id="sf-title">航线编辑器</strong>
+        <span id="sf-eyebrow">WAYLINE EDITOR</span>
+      </div>
+      <span id="sf-status">正在加载航线 SDK…</span>
+      <button class="sf-btn" type="button" onclick="notifyClose()">返回航线库</button>
+    </div>
+
+    <div id="sf-mask">
+      <div class="sf-spinner"></div>
+      <div class="sf-mask-text">WAYLINE SDK LOADING</div>
+    </div>
+
+    <script>
+      (function () {
+        'use strict'
+
+        var config = window.__SKYFALCON__
+        var params = new URLSearchParams(location.search)
+        var mode = params.get('mode') === 'edit' ? 'edit' : 'create'
+        var waylineId = params.get('waylineId') || ''
+        var waylineName = params.get('name') || ''
+        var editor = null
+        var saved = false
+
+        // 与云隼平台深色 HUD 一致的主题令牌
+        var THEME = {
+          primaryColor: '#4aa8ff',
+          primaryHoverColor: '#6fbcff',
+          primaryFocusColor: '#2f8fe8',
+          bgBasic: '#0a1322',
+          bgSub: '#0d1728',
+          bgModal: '#060b16',
+          bgHighlight: '#060b16',
+          controlBg: '#14213a',
+          controlHoverBg: '#1c2d4a',
+          borderColor: '#1e2c46',
+          listActiveBg: 'rgba(74, 168, 255, 0.22)',
+          listHoverBg: 'rgba(74, 168, 255, 0.14)'
+        }
+
+        function $(id) {
+          return document.getElementById(id)
+        }
+
+        function setStatus(text, isError) {
+          var el = $('sf-status')
+          if (!el) return
+          el.textContent = text
+          el.classList.toggle('error', Boolean(isError))
+        }
+
+        function hideMask() {
+          var mask = $('sf-mask')
+          if (mask) mask.classList.add('hidden')
+        }
+
+        function post(payload) {
+          try {
+            window.parent.postMessage(
+              Object.assign({ source: 'skyfalcon-wayline' }, payload),
+              '*'
+            )
+          } catch (error) {
+            /* 忽略跨窗口异常 */
+          }
+        }
+
+        function notifyClose() {
+          post({ type: 'close' })
+        }
+
+        window.notifyClose = notifyClose
+
+        function notifySaved(id) {
+          if (saved) return
+          saved = true
+          post({ type: 'saved', waylineId: id || waylineId || '' })
+          setStatus('已保存，正在返回航线库…')
+          setTimeout(function () {
+            post({ type: 'close' })
+          }, 900)
+        }
+
+        // SDK 通过 window.FH2._emit 上报保存事件
+        var originalEmit = window.FH2._emit
+        window.FH2._emit = function (name, payload) {
+          if (typeof originalEmit === 'function') {
+            originalEmit(name, payload)
+          }
+          if (name === 'wayline-save' || name === 'wayline-creation-saved') {
+            notifySaved(typeof payload === 'string' ? payload : payload && payload.id)
+          }
+        }
+
+        // 父窗口可强制关闭
+        window.addEventListener('message', function (event) {
+          var data = event.data
+          if (data && data.source === 'skyfalcon-wayline-host' && data.type === 'close') {
+            if (editor) {
+              try {
+                editor.destroy()
+              } catch (error) {
+                /* 忽略 */
+              }
+              editor = null
+            }
+            post({ type: 'closed' })
+          }
+        })
+
+        function apiAuth() {
+          return {
+            authKeys: ['user_id'],
+            headers: { user_id: 'paas_test' }
+          }
+        }
+
+        async function boot() {
+          if (!window.Cesium) {
+            setStatus('Cesium 未加载，请检查与 39.97.68.141 的网络连通性', true)
+            return
+          }
+          var EditorClass = window.WaylineEditor
+          if (!EditorClass) {
+            setStatus('航线编辑器 SDK 未加载', true)
+            return
+          }
+
+          $('sf-title').textContent = mode === 'edit' ? '编辑航线' : '新建航线'
+          $('sf-eyebrow').textContent = mode === 'edit' ? 'EDIT WAYLINE' : 'CREATE WAYLINE'
+          if (mode === 'edit' && waylineName) {
+            $('sf-title').textContent = '编辑：' + waylineName
+          }
+
+          editor = new EditorClass({
+            api: {
+              baseUrl: config.serverUrl,
+              auth: apiAuth()
+            },
+            hostUrl: config.frontHost,
+            runtimeDepsBasePath: config.runtimeBase,
+            map: {
+              mode: 'internal',
+              env: {
+                cesiumBaseUrl: config.runtimeBase + '/cesium/',
+                terrainKey: '',
+                featureGateway: []
+              },
+              topo: { snList: [], showFullTopo: true }
+            },
+            oss: { objectKeyPrefix: 'skyfalcon' },
+            ws: {
+              url: config.wssUrl,
+              auth: apiAuth()
+            },
+            locale: { language: 'zh', messages: window.URANUS_LANGUAGE },
+            theme: THEME
+          })
+
+          editor.on('error', function (event) {
+            console.error('[WaylineEditor error]', event && event.code, event && event.message)
+            setStatus('编辑器错误 ' + ((event && event.code) || '') + '：' + ((event && event.message) || ''), true)
+          })
+
+          editor.on('wayline-creation-saved', function (data) {
+            notifySaved(data && data.id)
+          })
+
+          editor.on('wayline-creation-cancel', function () {
+            setStatus('已取消创建')
+          })
+
+          setStatus('正在加载地图…')
+          try {
+            await editor.loadMap($('map-app-global'), {
+              longitude: 114.0579,
+              latitude: 22.5431,
+              height: 5000
+            })
+            editor.mount($('uranus-wayline-app'))
+          } catch (error) {
+            console.error('[WaylineEditor] 地图初始化失败', error)
+            setStatus('地图初始化失败：' + (error && error.message ? error.message : error), true)
+            return
+          }
+
+          hideMask()
+
+          if (mode === 'edit' && waylineId) {
+            setStatus('正在打开航线 ' + waylineId + '…')
+            editor.render('edit', {
+              waylineId: waylineId,
+              defaultPosition: { longitude: 113.9, latitude: 22.6, height: 500000 }
+            })
+            setStatus('航线已加载，修改后点击保存')
+          } else {
+            setStatus('编辑器已就绪，绘制完成后点击保存')
+            try {
+              var result = await editor.create()
+              notifySaved(result && result.waylineId)
+            } catch (error) {
+              console.error('[WaylineEditor] 创建流程异常', error)
+              setStatus('创建流程中止：' + (error && error.message ? error.message : error), true)
+            }
+          }
+        }
+
+        window.addEventListener('load', function () {
+          var startedAt = Date.now()
+          ;(function waitSdk() {
+            if (window.WaylineEditor && window.Cesium) {
+              boot()
+              return
+            }
+            if (Date.now() - startedAt > 45000) {
+              setStatus('航线 SDK 在 45 秒内未就绪', true)
+              return
+            }
+            setTimeout(waitSdk, 250)
+          })()
+        })
+
+        window.addEventListener('beforeunload', function () {
+          if (editor) {
+            try {
+              editor.destroy()
+            } catch (error) {
+              /* 忽略 */
+            }
+            editor = null
+          }
+        })
+      })()
+    </script>
+  </body>
+</html>
