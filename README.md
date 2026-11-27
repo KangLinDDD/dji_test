@@ -87,6 +87,10 @@ AI Agent 配置（`backend/src/main/resources/application.yml` 的 `skyfalcon.ag
 | `ANTHROPIC_MODEL` | 规划模型（默认 `deepseek-flash`） |
 
 > `SKYFALCON_MCP_BASE_URL` 与 `SKYFALCON_MCP_TOKEN` 不含默认值，必须通过环境变量注入，仓库中不保存 MCP 地址与 Token。
+> 可以把上述变量写入项目根目录的 `.env.local`（已在 `.gitignore` 中忽略），`scripts/start-backend.sh` 启动时会自动加载。
+
+生成计划阶段只读取平台自己的设备注册表并调用 MCP `tools/list` 做工具发现，不会发起任何 `tools/call`；
+所有工具调用都发生在用户在对话框中确认计划之后，高风险步骤还必须逐项勾选确认。
 
 ## 内置大疆 Skills
 

@@ -45,6 +45,8 @@ public class SeiOsdService {
     private static final long LIVE_START_WAIT_MS = 20_000L;
     private static final long EMIT_INTERVAL_MS = 25L;
     private static final long SIMULATION_INTERVAL_MS = 33L;
+    /** 设备侧 OSD 固定约 0.5Hz（2 秒一更），广播节拍与设备上报保持一致。 */
+    private static final long OSD_BROADCAST_TICKS = 2L;
     private static final double EARTH_RADIUS_M = 6_371_393D;
     // 模拟视场按主相机广角档位固定取值，仅用于绘制视锥，不代表实际相机参数。
     private static final long SIM_FOV_HORIZONTAL_UM = 9_600L;
@@ -60,6 +62,7 @@ public class SeiOsdService {
     private ScheduledExecutorService scheduler;
     private ScheduledExecutorService simulation;
     private long osdSeq;
+    private long statsTicks;
 
     public SeiOsdService(DeviceSdkService deviceSdkService, TelemetryWebSocketHandler broadcaster) {
         this.deviceSdkService = deviceSdkService;
@@ -640,6 +643,11 @@ public class SeiOsdService {
             stats.put("simulationReason", current.simulationReason);
             broadcaster.broadcast(stats);
 
+            // OSD 与设备侧 0.5Hz 上报对齐，约 2 秒一更；统计消息仍保持 1 秒一次。
+            statsTicks += 1;
+            if (statsTicks % OSD_BROADCAST_TICKS != 0) {
+                return;
+            }
             Map<String, Object> osd = new LinkedHashMap<>();
             osd.put("type", "osd");
             osd.put("ts", System.currentTimeMillis());

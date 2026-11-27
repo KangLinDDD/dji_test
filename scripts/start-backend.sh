@@ -10,6 +10,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT/backend"
 
+# AI Agent 的 MCP 地址 / Token 与模型 Key 放在项目根目录 .env.local（已 gitignore），按需加载。
+if [[ -f "$ROOT/.env.local" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$ROOT/.env.local"
+  set +a
+fi
+
 if [[ -f "$ROOT/logs/backend.pid" ]]; then
   OLD_PID="$(cat "$ROOT/logs/backend.pid" 2>/dev/null || true)"
   if [[ -n "$OLD_PID" ]] && kill -0 "$OLD_PID" 2>/dev/null; then

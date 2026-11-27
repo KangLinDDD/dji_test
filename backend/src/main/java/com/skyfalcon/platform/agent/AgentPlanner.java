@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.skyfalcon.platform.model.DeviceSnapshot;
+import com.skyfalcon.platform.service.DeviceSdkService;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -63,7 +65,7 @@ public class AgentPlanner {
             8. 计划最多 8 步，只保留完成需求所必需的最少步骤；只读查询优先，不在未要求时执行写操作。
             """;
 
-    private final McpClient mcpClient;
+    private final DeviceSdkService deviceService;
     private final AgentToolCatalog toolCatalog;
     private final AgentProperties properties;
     private final ObjectMapper mapper;
@@ -71,9 +73,9 @@ public class AgentPlanner {
             .connectTimeout(Duration.ofSeconds(15))
             .build();
 
-    public AgentPlanner(McpClient mcpClient, AgentToolCatalog toolCatalog, AgentProperties properties,
-                        ObjectMapper mapper) {
-        this.mcpClient = mcpClient;
+    public AgentPlanner(DeviceSdkService deviceService, AgentToolCatalog toolCatalog,
+                        AgentProperties properties, ObjectMapper mapper) {
+        this.deviceService = deviceService;
         this.toolCatalog = toolCatalog;
         this.properties = properties;
         this.mapper = mapper;
@@ -83,7 +85,7 @@ public class AgentPlanner {
         String deviceContext = loadDeviceContext();
         String catalog = toolCatalog.compactCatalogJson();
         String prompt = "【用户需求】\n" + message
-                + "\n\n【设备上下文（MCP 实时查询，可直接使用其中 SN）】\n" + deviceContext
+                + "\n\n【设备上下文（平台设备注册表，可直接使用其中 SN）】\n" + deviceContext
                 + "\n\n【可用 MCP 工具】\n" + catalog
                 + "\n\n请根据以上信息输出执行计划 JSON。";
 
@@ -105,16 +107,30 @@ public class AgentPlanner {
         }
     }
 
+    /**
+     * 设备上下文只读取平台自己的 SDK 设备注册表，不调用任何 MCP 工具。
+     * 这样「生成计划」阶段对 MCP 只有 tools/list 发现，不存在 tools/call；
+     * 工具调用严格发生在用户确认之后。
+     */
     private String loadDeviceContext() {
-        mcpClient.ensureSession();
-        ObjectNode arguments = mapper.createObjectNode();
-        arguments.put("type", "all");
-        arguments.put("online_only", false);
-        McpClient.ToolResult result = mcpClient.callTool("fh_device_list", arguments);
-        if (result.isError()) {
-            throw new AgentException("读取设备上下文失败：" + abbreviate(result.text(), 400));
+        List<DeviceSnapshot> devices = deviceService.snapshots();
+        if (devices.isEmpty()) {
+            return "（平台当前尚未同步到设备。请规划只读查询步骤获取设备列表，不要猜测 SN。）";
         }
-        return abbreviate(result.text(), 6000);
+        ObjectNode root = mapper.createObjectNode();
+        ArrayNode items = root.putArray("devices");
+        for (DeviceSnapshot device : devices) {
+            ObjectNode item = items.addObject();
+            item.put("sn", device.sn());
+            item.put("name", device.name());
+            item.put("model", device.modelName());
+            item.put("class", device.deviceClass());
+            if (device.parentSn() != null && !device.parentSn().isBlank()) {
+                item.put("parent_sn", device.parentSn());
+            }
+            item.put("online", device.online());
+        }
+        return abbreviate(root.toString(), 6000);
     }
 
     private String callLlm(String prompt) {

@@ -94,6 +94,7 @@ public class McpClient {
 
     /** 调用 MCP 工具。 */
     public ToolResult callTool(String name, JsonNode arguments) {
+        log.info("MCP tools/call：{}", name);
         ensureConnected();
         ObjectNode params = mapper.createObjectNode();
         params.put("name", name);
